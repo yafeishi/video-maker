@@ -63,6 +63,7 @@ const line = (p) =>
     .map(([k, v]) => (k === 'thinking' ? '思考 ' + v : fmt(k, v)))
     .join(' · ');
 let opsSeed = null;
+let focusTopic = false;
 let lastUpdate = 0;
 let upload = '',
   voice = 'sync';
@@ -197,7 +198,8 @@ function home() {
  <div class="modes">${Object.keys(types)
    .map((k) => action(k, types[k], mode === k ? 'selected' : ''))
    .join('')}</div>
- <textarea name="topic" id="topic" aria-label="创意" maxlength="${['image', 'clip'].includes(mode) ? 3000 : 200}" required placeholder="${prompts[mode]}">${h(topic)}</textarea>
+ <textarea name="topic" id="topic" aria-label="创意" maxlength="${['image', 'clip'].includes(mode) ? 3000 : 200}" required placeholder="${mode === 'image' && frame ? '说说想改哪里，比如换暖光、虚化背景、换个表情…' : prompts[mode]}">${h(topic)}</textarea>
+  ${mode === 'image' && frame ? '<div class="chip">已挂参考图 · 只改你提到的地方，其余保持原图' + action('unframe', '移除参考图', 'quiet small') + '</div>' : ''}
   ${mode === 'puff' && opsSeed ? '<div class="chip">' + h(opsSeed.label) + action('unseed', '移除参考', 'quiet small') + '</div>' : ''}
  <div class="flex">${action('sample', '＋ 试用示例', 'quiet example')}</div>
  <div class="params">${Object.entries(opts)
@@ -367,7 +369,7 @@ function detail(i) {
       ? i.outputs
           .map(
             (o, k) =>
-              `<div class="panel stack"><img class="cover" ${placeholder(i, k)} width="${o.width}" height="${o.height}" decoding="async" loading="${k ? 'lazy' : 'eager'}" fetchpriority="${k ? 'low' : 'high'}" src="/preview/${i.id}/result${k}/view.webp" data-original="/media/${i.id}/result${k}"  alt="生成图片 ${k + 1}"><div class="spread"><a class="btn" href="/media/${i.id}/result${k}" download>下载原图 · ${o.width} × ${o.height}</a>${action('reuse', '用作首帧', 'primary', 'data-index="' + k + '"')}</div></div>`,
+              `<div class="panel stack"><img class="cover" ${placeholder(i, k)} width="${o.width}" height="${o.height}" decoding="async" loading="${k ? 'lazy' : 'eager'}" fetchpriority="${k ? 'low' : 'high'}" src="/preview/${i.id}/result${k}/view.webp" data-original="/media/${i.id}/result${k}"  alt="生成图片 ${k + 1}"><div class="spread"><a class="btn" href="/media/${i.id}/result${k}" download>下载原图 · ${o.width} × ${o.height}</a><div class="row">${action('adjust', '调整图片', '', 'data-index="' + k + '"')}${action('reuse', '用作首帧', 'primary', 'data-index="' + k + '"')}</div></div></div>`,
           )
           .join('')
       : '';
@@ -377,6 +379,7 @@ function detail(i) {
  ${i.pending ? '<div class="panel stack"><div class="running">' + h(i.status) + '</div><small>可离开页面，稍后在作品库查看进度。</small></div>' : i.state === 'draft' ? i.review?checkStory(i):editor(i) : image ? media : i.completed ? review(i) : ''}</div>
  <aside class="stack side"><section class="stack panel"><h2>${types[i.kind]} · ${h(i.status)}</h2>
  <small>${time(i.created)}</small><p>${h(line(i.params))}</p>
+ ${image && i.flowPrompt && i.flowPrompt !== i.title ? '<details class="divider prompt-detail"><summary>查看实际送出提示词</summary><p class="prompt-text">' + h(i.flowPrompt) + '</p></details>' : ''}
  ${(i.receipts || []).map((r) => `<div class="divider"><div class="accent">Flow 已核对 ${h(r.lang)} · ${r.cost} 点</div><small>${h(line(r.actual))}</small></div>`).join('')}
  ${i.hasFrame ? '<img class="mini" alt="参考图" src="/preview/' + i.id + '/image/mini.webp">' : ''}
  ${i.completed && i.kind!=='clip' && i.plan?.shots ? '<a class="btn" href="/media/' + i.id + '/cover" download>下载封面</a>' : ''}
@@ -436,6 +439,7 @@ function render() {
   nav.innerHTML = Object.entries({
     '': '创作台',
     library: '作品库',
+    guide: '提示词手册',
     ...(user.groups.includes('puff') ? { ops: '泡芙运营' } : {}),
     ...(owner ? { admin: '账号管理' } : {}),
   })
@@ -450,6 +454,24 @@ function render() {
         '</a>',
     )
     .join('');
+  if (hash === 'guide') {
+    app.innerHTML =
+      '<section class="stack"><h1>提示词参考手册</h1><div id="guide-root" class="stack"><p class="running">读取手册</p></div></section>';
+    import('./guide.js')
+      .then(({ showGuide }) => {
+        if (page() === 'guide')
+          return showGuide({
+            app,
+            h,
+            toast,
+            insert: (term) => {
+              topic = topic ? topic.trimEnd() + '，' + term : term;
+            },
+          });
+      })
+      .catch(() => toast('请刷新后重试'));
+    return;
+  }
   if (hash === 'ops' && user.groups.includes('puff')) {
     app.innerHTML =
       '<section class="stack"><h1>泡芙运营</h1><div id="ops" class="stack"><p class="running">读取运营记录</p></div></section>';
@@ -488,6 +510,12 @@ function render() {
           list()
         : home();
   if($('#shots'))track($('#shots').closest('form'));
+  if (focusTopic && $('#topic')) {
+    focusTopic = false;
+    const el = $('#topic');
+    el.focus();
+    el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }
 }
 document.addEventListener('input', (e) => {
   if(e.target.closest('#shots'))track(e.target.closest('form'));
@@ -567,12 +595,27 @@ document.addEventListener('click', async (e) => {
   }
   if (Object.hasOwn(types, a)) {
     mode = a;
-    if (mode === 'cards' || (mode === 'puff' && frame === 'puff')) frame = upload = '';
+    if (mode === 'cards' || mode === 'puff') frame = upload = '';
     render();
   }
   if (a === 'unseed') {
     opsSeed = null;
     render();
+  }
+  if (a === 'unframe') {
+    frame = upload = '';
+    render();
+  }
+  if (a === 'adjust') {
+    upload = '';
+    const i = item();
+    mode = 'image';
+    frame = i.id + ':' + b.dataset.index;
+    settings.image = normalized('image', { ...i.params });
+    topic = '';
+    focusTopic = true;
+    if (page()) location.hash = '';
+    else render();
   }
   if (a === 'sample') {
     topic = examples[mode];

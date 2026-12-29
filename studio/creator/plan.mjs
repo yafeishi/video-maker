@@ -77,14 +77,16 @@ export function validate(data) {
   return { ...c, title, titleEn, copy, copyEn, shots };
 }
 
-export async function ask(content) {
+export async function ask(content, options = {}) {
   let res;
+  const timeoutSignal = AbortSignal.timeout(100000);
+  const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
   try {
     res = await fetch(base + '/chat/completions', {
       headers,
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(100000),
+      signal,
       body: JSON.stringify({ model, messages: [{ role: 'user', content }], max_tokens: 5500 }),
     });
   } catch {

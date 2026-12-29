@@ -469,3 +469,24 @@ progress::-webkit-progress-value {
 .timings{gap:6px;grid-template-columns:repeat(auto-fit,minmax(75px,1fr))}
 .timings input{padding:9px}
 }
+
+/* 提示词无感查看与参考手册 */
+.prompt-detail summary { color: var(--dim); font-size: 13px; cursor: pointer; }
+.prompt-text { margin-top: 8px; font-size: 13px; line-height: 1.7; color: #d5d7dc; white-space: pre-wrap; word-break: break-word; }
+.guide-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+.guide-toolbar input[type='search'] { flex: 1 1 260px; min-width: 200px; }
+.guide-filters { flex-wrap: wrap; gap: 6px; }
+.guide-filters .selected { background: var(--acc); color: #111; border-color: var(--acc); }
+.guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.guide-card summary { display: flex; flex-direction: column; gap: 4px; cursor: pointer; list-style: none; }
+.guide-card summary::-webkit-details-marker { display: none; }
+.guide-title { font-size: 17px; font-weight: 700; color: var(--acc); }
+.guide-groups { margin-top: 14px; gap: 12px; }
+.guide-group { padding-top: 12px; border-top: 1px solid #2b2e34; display: flex; flex-direction: column; gap: 8px; }
+.guide-group-head { display: flex; flex-direction: column; gap: 2px; }
+.guide-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.guide-chip { padding: 5px 10px; border-radius: 999px; font-size: 12px; background: #262930; border: 1px solid #383c45; color: #e6e7eb; cursor: pointer; }
+.guide-chip:hover { border-color: var(--acc); color: var(--acc); background: #2c3128; }
+@media (max-width: 780px) { .guide-grid { grid-template-columns: 1fr; } }
+
+#notice { pointer-events: none; }

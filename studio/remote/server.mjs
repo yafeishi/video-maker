@@ -1,6 +1,7 @@
 import { gzipSync } from 'node:zlib';
 import { preview, tiny } from './previews.mjs';
-import {draftClip,validateStory,reviewStory,framePrompt,prompt} from './story.mjs';
+import {draftClip,validateStory,reviewStory,framePrompt,prompt,enhanceImagePrompt} from './story.mjs';
+import { guidePayload } from './prompt-guide.js';
 import { normalized, price, pool } from './parameters.js';
 import { quota } from './quota.mjs';
 import { verify } from './output.mjs';
@@ -123,6 +124,7 @@ function summary(item, user, recent) {
     pick: item.pick,
     id,
     title,
+    flowPrompt: item.flowPrompt,
     owner,
     state,
     kind,
@@ -211,7 +213,7 @@ async function generate(item, job, step, lang) {
         id,
         limit: price(params),
         output: temp,
-        prompt:item.plan?.shots?prompt(item.plan,lang||'zh',item.params):item.title,
+        prompt:item.plan?.shots?prompt(item.plan,lang||'zh',item.params):item.flowPrompt||item.title,
       },
       step,
       ({ generated, actual, cost, ids, project }) => {
@@ -533,6 +535,14 @@ async function action(user, b) {
         fs.mkdirSync(dir(item));
         try {
           await addFrame(item);
+          if (kind === 'image') {
+            item.flowPrompt = await enhanceImagePrompt(topic, {
+              hasRef: !!item.hasFrame,
+              puff: !!(item.character || frame?.character),
+              ratio: params.ratio,
+            });
+            if (frame?.character) item.character = true;
+          }
           checkLimit();
         } catch (e) {
           fs.rmSync(dir(item), { recursive: true, force: true });
@@ -636,18 +646,36 @@ async function action(user, b) {
     delete item.review;persist();return {id:item.id};
   }
   if(b.op==='testFrame'){
+    requireIt(!activeDraft.has(user.id),'正在处理分镜或首帧');
+    requireIt(db.tasks.filter((t)=>t.actor===user.id&&['running','waiting'].includes(t.state)).length<3,'请等待前面的任务完成');
     requireIt(item.review&&item.kind!=='cards'&&b.ticket===item.review.ticket&&b.confirm===true,'请先核对分镜');
     const old=db.items.find(x=>x.id===item.testId);
     requireIt(!old||old.state==='failed'&&!old.restore,'首帧已提交，请勿重复操作');
     const params=normalized('image',{ratio:item.params.ratio,size:'1K',count:1,thinking:'高'});
     const q=quota(db).find(q=>q.name==='1K');
     requireIt(!q.limit||q.used+q.pending<q.limit,'1K 生图额度不足');
-    const test={id:'image-'+randomBytes(8).toString('hex'),owner:item.owner,kind:'image',created:Date.now(),
-      title:framePrompt(item),parent:item.id,params,character:!!(item.plan.puff||item.character),hasFrame:item.hasFrame,state:'making'};
-    fs.mkdirSync(dir(test));
-    if(item.hasFrame)fs.copyFileSync(path.join(film,item.id+'.jpg'),path.join(dir(test),test.id+'.jpg'));
-    db.items.unshift(test);item.testId=test.id;
-    queue(test,user,'image',{params});return {id:item.id};
+    const expectedRevision=item.plan.revision;
+    const expectedTicket=item.review.ticket;
+    const rawFramePrompt=framePrompt(item);
+    activeDraft.add(user.id);
+    try{
+      const flowPrompt=await enhanceImagePrompt(rawFramePrompt,{hasRef:!!item.hasFrame,puff:!!(item.plan.puff||item.character),isFirstFrame:true,ratio:params.ratio});
+      requireIt(!user.disabled,'权限已撤销');
+      requireIt(item.state==='draft'&&item.plan?.revision===expectedRevision&&item.review?.ticket===expectedTicket,'分镜已更新，请刷新后重试');
+      requireIt(!db.tasks.some((t)=>t.item===item.id&&['running','waiting'].includes(t.state)),'任务仍在进行');
+      const latest=db.items.find(x=>x.id===item.testId);
+      requireIt(!latest||latest.state==='failed'&&!latest.restore,'首帧已提交，请勿重复操作');
+      const q2=quota(db).find(q=>q.name==='1K');
+      requireIt(!q2.limit||q2.used+q2.pending<q2.limit,'1K 生图额度不足');
+      const test={id:'image-'+randomBytes(8).toString('hex'),owner:item.owner,kind:'image',created:Date.now(),
+        title:rawFramePrompt,flowPrompt,parent:item.id,parentRevision:expectedRevision,params,character:!!(item.plan.puff||item.character),hasFrame:item.hasFrame,state:'making'};
+      fs.mkdirSync(dir(test));
+      if(item.hasFrame)fs.copyFileSync(path.join(film,item.id+'.jpg'),path.join(dir(test),test.id+'.jpg'));
+      db.items.unshift(test);item.testId=test.id;
+      queue(test,user,'image',{params});return {id:item.id};
+    }finally{
+      activeDraft.delete(user.id);
+    }
   }
   if(b.op==='make'){
     const checked=reviewStory(item);
@@ -656,7 +684,7 @@ async function action(user, b) {
     const test=db.items.find(x=>x.id===item.testId);
     if(test){
       requireIt(['image','failed'].includes(test.state),'首帧还在生成，请稍候');
-      requireIt(b.frameChoice==='original'||b.frameChoice==='test'&&test.completed,'请选择使用的首帧');
+      requireIt(b.frameChoice==='original'||(b.frameChoice==='test'&&test.completed&&(!test.parentRevision||test.parentRevision===item.plan.revision)),'请选择与当前分镜匹配的首帧');
     }
     if(checked.credits){
       requireIt(!db.balance||db.balanceDirty||db.balance.credits>=checked.credits,'当前点数不足');
@@ -721,7 +749,7 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 const publicAssets = new Map();
-for (const name of ['front.js', 'ops.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg']) {
+for (const name of ['front.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg']) {
   const file = path.join(ROOT, name === 'ui.css' ? 'studio/creator' : 'studio/remote', name);
   const body = fs.readFileSync(file);
   const contentType = { js: 'text/javascript', css: 'text/css', jpg: 'image/jpeg' }[name.split('.').pop()];
@@ -729,10 +757,12 @@ for (const name of ['front.js', 'ops.js', 'front.css', 'parameters.js', 'ui.css'
 }
 const version = digest(Buffer.concat([...publicAssets.values()].map((a) => a.body))).slice(0, 16);
 const versioned = (s) =>
-  s.replace(/(front\.js|ops\.js|parameters\.js|ui\.css|front\.css|sample\.jpg)(?=['"])/g, '$1?v=' + version);
-const js = publicAssets.get('/front.js');
-js.body = Buffer.from(versioned(js.body.toString()));
-js.etag = '"' + digest(js.body) + '"';
+  s.replace(/(front\.js|ops\.js|guide\.js|prompt-guide\.js|parameters\.js|ui\.css|front\.css|sample\.jpg)(?=['"])/g, '$1?v=' + version);
+for (const assetName of ['/front.js', '/guide.js']) {
+  const asset = publicAssets.get(assetName);
+  asset.body = Buffer.from(versioned(asset.body.toString()));
+  asset.etag = '"' + digest(asset.body) + '"';
+}
 const html = versioned(fs.readFileSync(path.join(ROOT, 'studio/remote/index.html'), 'utf8'));
 function sendBytes(req, res, { body, contentType, etag }, cache) {
   res.setHeader('Cache-Control', cache);
@@ -859,6 +889,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, view(user));
     }
     if (p === '/action' && req.method === 'POST') return json(res, 200, await action(user, b));
+    if (reading && p === '/guide') return json(res, 200, guidePayload());
     if (reading && p === '/ops') {
       if (!user.groups.includes('puff')) return json(res, 403, { error: '未分配泡芙账号' });
       const part = new URL(req.url, 'http://localhost').searchParams.get('part');

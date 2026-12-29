@@ -1,9 +1,67 @@
 import {ask,validate} from '../creator/plan.mjs';
 import {price} from './parameters.js';
+import {IMAGE_ENHANCE_OUTLINE,VIDEO_ENHANCE_OUTLINE} from './prompt-guide.js';
 
 function clean(s,length,required=false){
   if(typeof s!=='string'||s.trim().length>length||(required&&!s.trim()))throw Error('UI 请检查分镜必填项及字数');
   return s.trim();
+}
+const PUFF_LOCK='写实白色小比熊泡芙，保持参考图身份，双眼自然睁开。';
+const NO_TEXT_LOCK='不加字幕、文字或水印。';
+const BAD_REPLY=/^(抱歉|对不起|好的|以下|提示词[:：]|作为AI|无法|不能|请提供)/;
+export async function enhanceImagePrompt(rawPrompt,opts={}){
+  const raw=typeof rawPrompt==='string'?rawPrompt.trim():'';
+  if(!raw||process.env.STUDIO_DISABLE_PROMPT_ENHANCE==='1')return raw;
+  const {hasRef=false,puff=false,isFirstFrame=false,ratio='9:16',askFn=ask,timeoutMs=15000}=opts;
+  const longPrompt=raw.length>350;
+  const lengthHint=longPrompt
+    ?'用户原文已经较详细，请完整保留原文的所有关键细节，仅自然补全缺失的视觉维度，不要压缩删减。'
+    :'只输出最终的一段简体中文生图提示词（'+(hasRef||puff?'60–240':'80–260')+'字），不要解释、不要引号、不要列表。';
+  const instruction=hasRef||puff
+    ? [
+        '你是资深图像编辑提示词专家。用户提供了'+(puff?'泡芙（写实白色小比熊）定妆照参考图':'一张已有参考图')+'，并给出简短指令。',
+        '请在严格保留参考图主体身份、外观特征以及用户未提及的所有构图、服装/毛发、姿态、光线与环境不变的前提下，仅把用户要求修改或新增的部分，按以下视觉维度展开写清：'+IMAGE_ENHANCE_OUTLINE+'。',
+        '画幅 '+ratio+'。绝不覆盖用户原意，不添加夸张特效，不加字幕、文字或水印。'+lengthHint,
+        '用户指令：'+JSON.stringify(raw),
+      ].join('\n')
+    : [
+        '你是资深生图提示词专家。请按以下四维提示词体系，把用户的一句话创意无感补全成更稳定出片的生图提示词：'+IMAGE_ENHANCE_OUTLINE+'。',
+        '规则：1. 先判断主体类型（人物/生物/物品）与画面语境，只补全用户没写但最影响出片稳定性的关键维度（时间氛围、主体细节与姿态、场景环境、光源与色调、景别/角度/构图、焦段与景深）。2. 严格保留用户已写的全部要求，绝不篡改或冲突。3. 保持自然克制，不乱加夸张特效；不加字幕、文字或水印。4. 画幅 '+ratio+'。',
+        lengthHint,
+        '用户创意：'+JSON.stringify(raw),
+      ].join('\n');
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  try{
+    const reply=await Promise.race([
+      Promise.resolve().then(()=>askFn(instruction,{signal:controller.signal})),
+      new Promise((_,reject)=>{controller.signal.addEventListener('abort',()=>reject(new Error('timeout')),{once:true});}),
+    ]);
+    if(typeof reply!=='string')return raw;
+    const cleaned=reply
+      .replace(/^```[a-zA-Z]*\s*/,'')
+      .replace(/```\s*$/,'')
+      .replace(/^[「“"']+|[」”"']+$/g,'')
+      .replace(/\s*\n+\s*/g,' ')
+      .trim();
+    if(!cleaned||cleaned.length<4||cleaned.length>3500||BAD_REPLY.test(cleaned))return raw;
+    if(longPrompt&&cleaned.length<raw.length*0.6)return raw;
+    let finalPrompt=cleaned;
+    if(puff&&(!finalPrompt.includes('泡芙')||!finalPrompt.includes('参考图'))){
+      finalPrompt=PUFF_LOCK+finalPrompt;
+    }
+    if(isFirstFrame&&!finalPrompt.includes('首帧')){
+      finalPrompt=ratio+' 单幅视频首帧，'+finalPrompt;
+    }
+    if((puff||isFirstFrame)&&!finalPrompt.includes('水印')){
+      finalPrompt=finalPrompt.replace(/[。.]*$/,'。')+NO_TEXT_LOCK;
+    }
+    return finalPrompt;
+  }catch{
+    return raw;
+  }finally{
+    clearTimeout(timer);
+  }
 }
 export function validateStory(plan){
  if(plan.mode!=='clip')return validate(plan);
@@ -20,7 +78,7 @@ export function validateStory(plan){
 export async function draftClip(topic,params){
  const {seconds,ratio}=params;
  const n=Math.max(2,Math.ceil(seconds/3));
- const reply=await ask(`你是短视频分镜导演。将用户创意拆成一条 ${seconds} 秒、画幅 ${ratio} 的原创视频，正好 ${n} 镜。主体、外观、空间和动作衔接保持一致。首镜呈现吸引力，末镜给出明确结果。严格保留用户的画面和声音要求。没有指定对话则不添加台词或旁白。用简体中文写画面和调度，原台词保留原语言。camera 写景别及运镜，visual 写可见主体、场景、光线与具体动作，sound 写环境声和音效，zh 只写实际说出的短句。不要配乐。只返回 JSON。
+ const reply=await ask(`你是短视频分镜导演。将用户创意拆成一条 ${seconds} 秒、画幅 ${ratio} 的原创视频，正好 ${n} 镜。主体外观、空间关系、色温光源与动作衔接保持连贯。首镜呈现吸引力，末镜给出明确结果。严格保留用户的画面和声音要求。没有指定对话则不添加台词或旁白。用简体中文写画面和调度，原台词保留原语言。画面维度参考：${IMAGE_ENHANCE_OUTLINE}。动态维度参考：${VIDEO_ENHANCE_OUTLINE}。camera 写景别、拍摄角度与克制运镜（可含焦段/景深），visual 写可见主体细节、场景、时间光线与连续动作起止，sound 写环境声和音效，zh 只写实际说出的短句。不要配乐。只返回 JSON。
 {"title":"30字以内","copy":"发布文案","shots":[{"duration":2,"visual":"","camera":"","sound":"","speaker":"","zh":""}]}
 用户创意 ${JSON.stringify(topic)}`);
  let d;

@@ -1,4 +1,5 @@
 import { optionsFor, normalized, price, pool, labels } from './parameters.js';
+import { REVIEW_TAGS, trackLabel, formatTimestamp, shotAtTime, suggestCodeRender } from './review-helpers.js';
 const $ = (s) => document.querySelector(s),
   app = $('#app'),
   modal = $('#modal');
@@ -64,6 +65,9 @@ const line = (p) =>
     .join(' · ');
 let opsSeed = null;
 let focusTopic = false;
+let refNotes = '';
+let reviewExpanded = false;
+let lastReviewTrack = '';
 let lastUpdate = 0;
 let upload = '',
   voice = 'sync';
@@ -94,6 +98,8 @@ async function api(url, body) {
   const result = await r.json();
   if (r.status === 401) {
     opsSeed = null;
+    refNotes = '';
+    reviewExpanded = false;
     topic = frame = upload = '';
     data = null;
     render();
@@ -177,6 +183,12 @@ function list(max) {
       ? '<div class="empty">没有归档作品。</div>'
       : '<div class="empty">写下第一个想法，生成的作品会保存在这里。</div>';
 }
+function renderTrackHint() {
+  if (mode !== 'clip') return '';
+  const hit = suggestCodeRender(topic);
+  if (!hit) return '';
+  return '<div class="track-hint"><span>' + h(hit.reason) + '</span>' + action('switchCards', '切到知识口播 · 0 点', 'small') + '</div>';
+}
 function home() {
   const p = (settings[mode] = normalized(mode, settings[mode]));
   const opts = optionsFor(mode, p);
@@ -199,9 +211,11 @@ function home() {
    .map((k) => action(k, types[k], mode === k ? 'selected' : ''))
    .join('')}</div>
  <textarea name="topic" id="topic" aria-label="创意" maxlength="${['image', 'clip'].includes(mode) ? 3000 : 200}" required placeholder="${mode === 'image' && frame ? '说说想改哪里，比如换暖光、虚化背景、换个表情…' : prompts[mode]}">${h(topic)}</textarea>
+  ${mode === 'clip' ? '<div id="track-hint">' + renderTrackHint() + '</div>' : ''}
   ${mode === 'image' && frame ? '<div class="chip">已挂参考图 · 只改你提到的地方，其余保持原图' + action('unframe', '移除参考图', 'quiet small') + '</div>' : ''}
   ${mode === 'puff' && opsSeed ? '<div class="chip">' + h(opsSeed.label) + action('unseed', '移除参考', 'quiet small') + '</div>' : ''}
  <div class="flex">${action('sample', '＋ 试用示例', 'quiet example')}</div>
+ ${mode !== 'image' ? '<details class="ref-notes"' + (refNotes ? ' open' : '') + '><summary>粘贴参考笔记/素材（可选）</summary><textarea id="refNotes" name="refNotes" maxlength="1500" placeholder="可粘贴墨问笔记、公众号摘录或运营素材，系统会自动提炼要点写原创分镜…">' + h(refNotes) + '</textarea></details>' : ''}
  <div class="params">${Object.entries(opts)
    .map(
      ([key, values]) =>
@@ -287,9 +301,20 @@ function modifyShots(b,a){
  track(f);
  if(a==='add')f.querySelector('#shots .shot:last-child textarea').focus();
 }
+function directorBox(i) {
+ const notes = Array.isArray(i.revisionNotes) ? i.revisionNotes : [];
+ return `<section class="panel stack director-box">
+ <div class="spread"><div><strong>AI 导演微调</strong> <small>不消耗 Flow 积分</small></div>${i.hasPrevPlan ? action('undoStory', '撤回上版', 'small quiet') : ''}</div>
+ ${notes.length ? `<div class="stack revision-notes"><small>来自审片标注（${notes.length} 条）：</small>${notes.map((a) => `<div class="note-row"><span class="note-badge">${h(trackLabel(a.track || a.lang))} · ${h(formatTimestamp(a.time))}${a.shotLabel ? ' · ' + h(a.shotLabel) : ''}</span><span class="note-body">${h((a.tags || []).join(' / '))}${a.tags?.length && a.note ? ' · ' : ''}${h(a.note || '')}</span></div>`).join('')}<div>${action('reviseByNotes', '按上面标注让 AI 导演改一版', 'small')}</div></div>` : ''}
+ <form class="director-form" data-op="reviseStory">
+  <input name="instruction" maxlength="500" placeholder="直接说怎么改，比如：第 2 镜泡芙先翻白眼再反问 / 整体节奏加快、台词更口语…" required>
+  <button>AI 导演改一版</button>
+ </form>
+ </section>`;
+}
 function editor(i) {
  const p=i.plan;
- return `<form class="panel stack" data-op="inspect">
+ return `<div class="stack">${directorBox(i)}<form class="panel stack" data-op="inspect">
  <h2>分镜脚本</h2>
  <p class="hint">${p.puff?(p.mode==='dub'?'先做一条底片，再配中英文声音。':'中英文各生成一条，爸爸开场，泡芙两版都要说话。'):i.kind==='cards'?'按旁白合成竖屏字卡，配音较长时会延长镜头。':'每条视频使用整份脚本。修改和保存不消耗 Flow 积分。'}</p>
  ${field('标题','title',p.title,false,'required maxlength="'+(i.kind==='clip'?30:50)+'"')}
@@ -298,7 +323,7 @@ function editor(i) {
  <div id="shots">${shotFields(p,p.shots)}</div>
  <div class="spread">${action('add','＋ 增加镜头')}<small>增删后自动均分时长</small></div>
  <div class="spread divider"><button type="submit" value="saveStory">保存草稿</button><button type="submit" value="inspect" class="primary">下一步 · 生成前检查 →</button></div>
- </form>`;
+ </form></div>`;
 }
 function checkStory(i){
  const {plan:p,review:r}=i,card=i.kind==='cards',test=data.items.find(x=>x.id===i.testId);
@@ -346,21 +371,73 @@ function publication(i) {
      : '<small>暂无其他可用账号。</small>'
  }</div>`;
 }
+function reviewNotesBody(i) {
+  const annotations = Array.isArray(i.annotations) ? i.annotations : [];
+  return (annotations.length
+    ? `<div class="stack note-list">${annotations.map((a) => `<div class="note-row"><button type="button" class="note-badge" data-act="seekNote" data-track="${h(a.track || a.lang)}" data-time="${a.time}">[${h(trackLabel(a.track || a.lang))} · ${h(formatTimestamp(a.time))}${a.shotLabel ? ' · ' + h(a.shotLabel) : ''}]</button><span class="note-body">${h((a.tags || []).join(' / '))}${a.tags?.length && a.note ? ' · ' : ''}${h(a.note || '')}</span>${action('delNote', '×', 'quiet small', 'data-note-id="' + h(a.id) + '" aria-label="删除标注"')}</div>`).join('')}</div>`
+    : '<small class="hint">暂无标注。播放时点「标注当前时间点」或按 M 键记录问题。</small>') +
+    (i.plan?.shots
+      ? `<form class="spread review-revise" data-op="reviseFromReview">${annotations.length ? check('aiRevise', '由 AI 导演先按标注改一版', 'yes', true) : '<small>新建草稿不会影响原成品与发布记录</small>'}<button class="${annotations.length ? 'primary' : ''}">${annotations.length ? '按标注新建修改版' : '新建修改版草稿'}</button></form>`
+      : '');
+}
+function readEditorChanges() {
+  const f = $('form[data-op="inspect"]');
+  if (!f) return null;
+  const d = new FormData(f);
+  return {
+    title: String(d.get('title') ?? ''),
+    copy: String(d.get('copy') ?? ''),
+    titleEn: d.has('titleEn') ? String(d.get('titleEn') ?? '') : undefined,
+    copyEn: d.has('copyEn') ? String(d.get('copyEn') ?? '') : undefined,
+    shots: readShots(f),
+  };
+}
+function isEditorDirty(plan, changes) {
+  if (!plan || !changes) return false;
+  if ((changes.title || '').trim() !== (plan.title || '').trim()) return true;
+  if ((changes.copy || '').trim() !== (plan.copy || '').trim()) return true;
+  if (plan.puff && ((changes.titleEn || '').trim() !== (plan.titleEn || '').trim() || (changes.copyEn || '').trim() !== (plan.copyEn || '').trim())) return true;
+  if (changes.shots.length !== plan.shots.length) return true;
+  return changes.shots.some((s, k) => {
+    const o = plan.shots[k];
+    return Number(s.duration) !== Number(o.duration) ||
+      (plan.puff && Number(s.enDuration) !== Number(o.enDuration ?? o.duration)) ||
+      (s.visual || '') !== (o.visual || '') ||
+      (s.camera || '') !== (o.camera || '') ||
+      (s.sound || '') !== (o.sound || '') ||
+      (s.zh || '') !== (o.zh || '') ||
+      (plan.puff && ((s.speaker || '') !== (o.speaker || '') || (s.en || '') !== (o.en || '')));
+  });
+}
 function review(i) {
   const langs = i.plan?.puff ? ['zh', 'en'] : ['zh'];
   const clip = i.kind === 'clip';
   const players = clip ? i.outputs.map((_, n) => 'result' + n) : langs;
-  return `<form class="stack panel" data-op="approve"><h2>${i.state === 'approved' ? '已确认成片' : '审片'}</h2>
+  const annotations = Array.isArray(i.annotations) ? i.annotations : [];
+  return `<div class="stack panel review-panel">
+ <div class="spread"><h2>${i.state === 'approved' ? '已确认成片' : '审片'}</h2>${action('toggleExpand', reviewExpanded ? '退出放大 (Esc)' : '放大审片 (F)', 'small quiet')}</div>
+ <form class="stack" data-op="approve">
  ${players
    .map(
      (
        v,
        k,
-     ) => `<video playsinline preload="metadata" controls src="/media/${i.id}/${v}"></video><div class="spread"><a class="btn small" href="/media/${i.id}/${v}" download>下载${clip ? '视频 ' + (k + 1) : k ? '英文版' : '中文版'}</a>
+     ) => `<video playsinline preload="metadata" controls data-player="${v}" data-lang="${v === 'en' ? 'en' : 'zh'}" src="/media/${i.id}/${v}"></video><div class="spread"><div class="row"><a class="btn small" href="/media/${i.id}/${v}" download>下载${clip ? '视频 ' + (k + 1) : k ? '英文版' : '中文版'}</a>${action('markTime', '标注当前时间点 (M)', 'small quiet', 'data-player="' + v + '" data-lang="' + (v === 'en' ? 'en' : 'zh') + '"')}</div>
  ${i.state === 'approved' ? (clip && i.pick === k ? '已选' : '') : clip ? `<label class="row"><input type="radio" name="pick" value="${k}" ${k ? '' : 'checked'}>选这一条</label>` : check('heard', (k ? '英文' : '中文') + '已回听，声音、口型与字幕无误', v)}</div>`,
    )
    .join('')}
- ${i.state === 'approved' ? '' : (clip ? field('标题', 'title', i.plan?.title||'', false, 'maxlength="30" required') + field('发布文案', 'copy', i.plan?.copy||'', true, 'required') + check('heard', '已检查画面和声音', 'zh') : '') + '<button class="primary">确认成片，选择发布账号</button>'}</form>`;
+ ${i.state === 'approved' ? '' : (clip ? field('标题', 'title', i.plan?.title||'', false, 'maxlength="30" required') + field('发布文案', 'copy', i.plan?.copy||'', true, 'required') + check('heard', '已检查画面和声音', 'zh') : '') + '<button class="primary">确认成片，选择发布账号</button>'}</form>
+ <section class="stack divider review-notes">
+  <div class="spread"><strong id="note-count">审片标注（${annotations.length}）</strong><small>按 F 放大审片 · 按 M 暂停并标注当前时间点</small></div>
+  <form id="note-composer" class="stack note-composer" data-op="annotate" hidden>
+   <div class="spread"><strong id="note-badge" class="accent"></strong>${action('cancelNote', '取消', 'small quiet')}</div>
+   <input type="hidden" name="time" value="0">
+   <input type="hidden" name="track" value="${players[0] || 'zh'}">
+   <div class="note-tags">${REVIEW_TAGS.map((t) => action('toggleTag', t, 'guide-chip', 'data-tag="' + h(t) + '"')).join('')}</div>
+   <div class="director-form"><input name="note" maxlength="200" placeholder="补充说明（可选），例如：泡芙张嘴慢了半拍"><button class="primary">保存标注</button></div>
+  </form>
+  <div id="review-notes-body" class="stack">${reviewNotesBody(i)}</div>
+ </section></div>`;
 }
 function detail(i) {
   const image = i.kind === 'image';
@@ -373,7 +450,7 @@ function detail(i) {
           )
           .join('')
       : '';
-  return `<a class="sub" href="#library">← 作品库</a>${i.parent?'<a class="btn small" href="#'+i.parent+'">返回分镜</a>':''}${image?'':guide(i.completed?4:i.state==='draft'?i.review?2:1:3)}<section class="stage"><div class="stack">
+  return `<a class="sub" href="#library">← 作品库</a>${i.parent?'<a class="btn small" href="#'+i.parent+'">'+(image?'返回分镜':'查看原作品')+'</a>':''}${image?'':guide(i.completed?4:i.state==='draft'?i.review?2:1:3)}<section class="stage${reviewExpanded && !image && i.completed ? ' review-expanded' : ''}"><div class="stack">
  <h1>${h(i.title)}</h1>
  ${i.recoverable && !i.pending ? '<form class="panel stack" data-op="restore"><p>已生成，下载尚未完成。可从原项目取回，不会重复扣费。</p><button class="primary">取回原文件</button></form>' : i.error ? '<p class="warn">' + h(i.error) + '</p>' : ''}
  ${i.pending ? '<div class="panel stack"><div class="running">' + h(i.status) + '</div><small>可离开页面，稍后在作品库查看进度。</small></div>' : i.state === 'draft' ? i.review?checkStory(i):editor(i) : image ? media : i.completed ? review(i) : ''}</div>
@@ -517,9 +594,85 @@ function render() {
     el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }
 }
+function toggleReviewExpand(next) {
+  reviewExpanded = typeof next === 'boolean' ? next : !reviewExpanded;
+  const stage = $('.stage');
+  if (stage) stage.classList.toggle('review-expanded', reviewExpanded);
+  const btn = $('[data-act="toggleExpand"]');
+  if (btn) btn.textContent = reviewExpanded ? '退出放大 (Esc)' : '放大审片 (F)';
+}
+function openNoteComposer(trackKey) {
+  const i = item();
+  if (!i || !i.completed || i.kind === 'image') return;
+  const videos = Array.from(document.querySelectorAll('.review-panel video[data-player]'));
+  if (!videos.length) return;
+  const lastVid = lastReviewTrack ? videos.find((v) => v.dataset.player === lastReviewTrack) : null;
+  const video =
+    (trackKey && videos.find((v) => v.dataset.player === trackKey)) ||
+    (lastVid && !lastVid.paused ? lastVid : null) ||
+    videos.find((v) => !v.paused) ||
+    lastVid ||
+    videos[0];
+  video.pause();
+  const track = video.dataset.player || 'zh';
+  const lang = video.dataset.lang || (track === 'en' ? 'en' : 'zh');
+  lastReviewTrack = track;
+  const t = Math.round((video.currentTime || 0) * 10) / 10;
+  const matched = shotAtTime(i.plan?.shots, t, lang, i.cues);
+  const composer = $('#note-composer');
+  if (!composer) return;
+  composer.hidden = false;
+  composer.elements.time.value = String(t);
+  composer.elements.track.value = track;
+  composer.elements.note.value = '';
+  composer.querySelectorAll('.note-tags .selected').forEach((el) => el.classList.remove('selected'));
+  const badge = $('#note-badge');
+  if (badge) {
+    badge.textContent =
+      '[' + trackLabel(track) + ' · ' + formatTimestamp(t) + (matched ? ' · ' + matched.label : '') + ']';
+  }
+  composer.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  composer.elements.note.focus();
+}
+document.addEventListener('play', (e) => {
+  if (e.target?.matches?.('video[data-player]')) {
+    lastReviewTrack = e.target.dataset.player;
+    document.querySelectorAll('.review-panel video[data-player]').forEach((v) => {
+      if (v !== e.target && !v.paused) v.pause();
+    });
+  }
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (modal.open || submitting || e.metaKey || e.ctrlKey || e.altKey) return;
+  const active = document.activeElement;
+  if (active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)) {
+    if (e.key === 'Escape' && active.closest('#note-composer')) {
+      $('#note-composer').hidden = true;
+      active.blur();
+    }
+    return;
+  }
+  const i = item();
+  if (!i || i.kind === 'image' || !i.completed || i.pending || i.state === 'draft') return;
+  if (e.key === 'f' || e.key === 'F') {
+    e.preventDefault();
+    toggleReviewExpand();
+  } else if (e.key === 'Escape' && reviewExpanded) {
+    e.preventDefault();
+    toggleReviewExpand(false);
+  } else if (e.key === 'm' || e.key === 'M') {
+    e.preventDefault();
+    openNoteComposer('');
+  }
+});
 document.addEventListener('input', (e) => {
   if(e.target.closest('#shots'))track(e.target.closest('form'));
-  if (e.target.id === 'topic') topic = e.target.value;
+  if (e.target.id === 'topic') {
+    topic = e.target.value;
+    const slot = $('#track-hint');
+    if (slot) slot.innerHTML = renderTrackHint();
+  }
+  if (e.target.id === 'refNotes') refNotes = e.target.value;
 });
 document.addEventListener('change', async (e) => {
   const el = e.target,
@@ -617,9 +770,103 @@ document.addEventListener('click', async (e) => {
     if (page()) location.hash = '';
     else render();
   }
+  if (a === 'switchCards') {
+    const raw = topic.trim();
+    mode = 'cards';
+    frame = upload = '';
+    let trimmed = false;
+    if (raw.length > 200) {
+      const merged = refNotes ? raw + '\n\n' + refNotes : raw;
+      if (merged.length > 1500) trimmed = true;
+      refNotes = merged.slice(0, 1500);
+      topic = raw.slice(0, 198).trim();
+    }
+    render();
+    toast(trimmed ? '已切到「知识口播」· 0 点（参考素材已保留前 1500 字）' : '已切到「知识口播」· 本地渲染 0 点数');
+    return;
+  }
+  if (a === 'toggleExpand') {
+    toggleReviewExpand();
+    return;
+  }
+  if (a === 'markTime') {
+    openNoteComposer(b.dataset.player || '');
+    return;
+  }
+  if (a === 'cancelNote') {
+    const composer = $('#note-composer');
+    if (composer) composer.hidden = true;
+    return;
+  }
+  if (a === 'toggleTag') {
+    b.classList.toggle('selected');
+    return;
+  }
+  if (a === 'seekNote') {
+    const track = b.dataset.track || '';
+    const t = Number(b.dataset.time || 0);
+    const video =
+      document.querySelector('.review-panel video[data-player="' + track + '"]') ||
+      document.querySelector('.review-panel video');
+    if (video) {
+      video.currentTime = t;
+      video.pause();
+      lastReviewTrack = video.dataset.player || track;
+      video.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    }
+    return;
+  }
+  if (a === 'delNote') {
+    const i = item();
+    submitting = true;
+    b.disabled = true;
+    try {
+      const res = await api('action', { op: 'annotate', id: i.id, mode: 'delete', noteId: b.dataset.noteId });
+      i.annotations = res.annotations || [];
+      const countEl = $('#note-count');
+      if (countEl) countEl.textContent = '审片标注（' + i.annotations.length + '）';
+      const bodyEl = $('#review-notes-body');
+      if (bodyEl) bodyEl.innerHTML = reviewNotesBody(i);
+      toast('已删除标注');
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      submitting = false;
+      b.disabled = false;
+    }
+    return;
+  }
+  if (a === 'reviseByNotes' || a === 'undoStory') {
+    const i = item();
+    const changes = readEditorChanges();
+    if (a === 'undoStory' && isEditorDirty(i.plan, changes) && !confirm('当前表单有未保存的手动修改，确定撤回到上一版分镜吗？')) return;
+    submitting = true;
+    b.disabled = true;
+    const prevText = b.textContent;
+    b.textContent = a === 'undoStory' ? '正在撤回…' : 'AI 导演正在按标注修改…';
+    try {
+      await api(
+        'action',
+        a === 'undoStory'
+          ? { op: 'undoStory', id: i.id, revision: i.plan.revision }
+          : { op: 'reviseStory', id: i.id, revision: i.plan.revision, instruction: '', useNotes: true, ...(changes ? { changes } : {}) },
+      );
+      await update(true);
+      toast(a === 'undoStory' ? '已撤回上一版分镜' : 'AI 导演已按标注更新分镜，可随时撤回');
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      submitting = false;
+      b.disabled = false;
+      b.textContent = prevText;
+    }
+    return;
+  }
   if (a === 'sample') {
     topic = examples[mode];
     $('#topic').value = topic;
+    const slot = $('#track-hint');
+    if (slot) slot.innerHTML = renderTrackHint();
     $('#topic').focus();
   }
   if (a === 'reuse' || a === 'again') {
@@ -658,6 +905,8 @@ document.addEventListener('click', async (e) => {
       } else {
         await api('logout', {});
         opsSeed = null;
+        refNotes = '';
+        reviewExpanded = false;
         data = null;
         topic = frame = upload = '';
         settings = {};
@@ -691,7 +940,7 @@ document.addEventListener('submit', async (e) => {
       op: mode==='image'?'image':'draft',
       mode,
       params: settings[mode],
-      notes: mode === 'puff' && opsSeed ? '创作参考，保留原创，避免重复已有情节。' + opsSeed.notes : '',
+      notes: [mode === 'puff' && opsSeed ? '创作参考，保留原创，避免重复已有情节。' + opsSeed.notes : '', refNotes.trim()].filter(Boolean).join('\n\n').slice(0, 1500),
       voice,
       upload,
       frame: ref !== 'puff' && !upload ? ref : '',
@@ -719,6 +968,24 @@ document.addEventListener('submit', async (e) => {
     b.revision=i.plan.revision;b.credits=r.credits;b.ticket=r.ticket;b.confirm=true;
     if(r.credits&&!confirm('确认向 Flow 提交 '+r.count+' 条视频？最多消耗 '+r.credits+' 点。'+(i.plan.mode==='dub'?'另计配音用量。':'')))return;
   }
+  if (op === 'annotate') {
+    b.mode = 'add';
+    b.time = Number(v.time || 0);
+    b.track = v.track || 'zh';
+    b.tags = Array.from(f.querySelectorAll('.note-tags .selected'), (el) => el.dataset.tag).filter(Boolean);
+    b.note = String(v.note || '').trim();
+    if (!b.tags.length && !b.note) return toast('请选择问题标签或填写说明');
+  }
+  if (op === 'reviseFromReview') {
+    b.aiRevise = v.aiRevise === 'yes';
+  }
+  if (op === 'reviseStory') {
+    b.revision = i.plan.revision;
+    b.instruction = String(v.instruction || '').trim();
+    if (!b.instruction) return toast('请填写修改意见');
+    const changes = readEditorChanges();
+    if (changes) b.changes = changes;
+  }
   if (op === 'approve') {
     b.heard = fd.getAll('heard');
     b.pick = Number(v.pick);
@@ -736,13 +1003,27 @@ document.addEventListener('submit', async (e) => {
   const button = e.submitter||f.querySelector('button:not([type=button])'),
     caption = button.textContent;
   button.disabled = true;
-  button.textContent = b.op === 'draft' ? '正在创作分镜…' : '处理中…';
+  button.textContent = b.op === 'draft' ? '正在创作分镜…' : b.op === 'reviseStory' ? 'AI 导演正在修改…' : b.op === 'reviseFromReview' && b.aiRevise ? 'AI 导演正在按标注修改…' : '处理中…';
   try {
     const r = await api(op === 'login' ? 'login' : 'action', b);
     if(b.op==='saveStory')toast('草稿已保存到作品库');
+    if(b.op==='annotate'){
+      if(i && r.annotations) i.annotations = r.annotations;
+      const composer = $('#note-composer');
+      if (composer) composer.hidden = true;
+      const countEl = $('#note-count');
+      if (countEl && i) countEl.textContent = '审片标注（' + (i.annotations?.length || 0) + '）';
+      const bodyEl = $('#review-notes-body');
+      if (bodyEl && i) bodyEl.innerHTML = reviewNotesBody(i);
+      toast('已保存审片标注');
+      return;
+    }
+    if(b.op==='reviseStory')toast('AI 导演已更新分镜，可随时点「撤回上版」');
+    if(b.op==='reviseFromReview')toast(r.warning || (r.aiRevised ? '已按标注生成修改版分镜' : '已新建修改版草稿'));
     if(['inspect','make'].includes(b.op))window.scrollTo(0,0);
-    if (r.id) {
+    if (r.id && !['annotate', 'reviseStory', 'saveStory'].includes(b.op)) {
       opsSeed = null;
+      refNotes = '';
       topic = frame = upload = '';
       location.hash = r.id;
     }
@@ -766,6 +1047,8 @@ document.addEventListener('submit', async (e) => {
   }
 });
 window.addEventListener('hashchange', () => {
+  reviewExpanded = false;
+  lastReviewTrack = '';
   window.scrollTo(0, 0);
   render();
 });

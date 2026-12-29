@@ -1,6 +1,7 @@
 import { gzipSync } from 'node:zlib';
 import { preview, tiny } from './previews.mjs';
-import {draftClip,validateStory,reviewStory,framePrompt,prompt,enhanceImagePrompt} from './story.mjs';
+import {draftClip,validateStory,reviewStory,framePrompt,prompt,enhanceImagePrompt,reviseStoryPlan} from './story.mjs';
+import {shotAtTime} from './review-helpers.js';
 import { guidePayload } from './prompt-guide.js';
 import { normalized, price, pool } from './parameters.js';
 import { quota } from './quota.mjs';
@@ -88,6 +89,24 @@ const stages = {
   approved: '可发布',
   failed: '需要处理',
 };
+function actualCues(item) {
+  if (!item?.completed || item.kind !== 'cards') return undefined;
+  try {
+    const file = path.join(dir(item), 'out', 'events.json');
+    if (!fs.existsSync(file)) return undefined;
+    const ev = read(file);
+    if (Array.isArray(ev?.cues) && ev.cues.length) {
+      return ev.cues.map(({ t0, t1 }) => ({ t0, t1 }));
+    }
+  } catch {}
+  return undefined;
+}
+function syncTestFrame(item) {
+  if (!item.testId) return;
+  const t = db.items.find((x) => x.id === item.testId);
+  if (!t || t.title !== framePrompt(item)) delete item.testId;
+  else if (t.parentRevision) t.parentRevision = item.plan.revision;
+}
 function summary(item, user, recent) {
   const { id, title, owner, state, kind, created, plan, error, hasFrame, completed } = item;
   const jobs = db.tasks.filter((t) => t.item === id);
@@ -113,6 +132,10 @@ function summary(item, user, recent) {
     testId:item.testId,
     parent:item.parent,
     usedTest:item.usedTest,
+    annotations:item.annotations||[],
+    revisionNotes:item.revisionNotes,
+    cues:actualCues(item),
+    hasPrevPlan:!!(item.prevPlan?.shots && (!item.prevPlanFor || item.prevPlanFor === item.plan?.revision)),
     recoverable,
     params: item.params,
     outputs: item.outputs,
@@ -523,7 +546,8 @@ async function action(user, b) {
     activeDraft.add(user.id);
     try {
       if (kind === 'image' || kind === 'clip') {
-        const script=kind==='clip'?await draftClip(topic,params):null;
+        const clipNotes=kind==='clip'?text(b.notes||'',1500):'';
+        const script=kind==='clip'?await draftClip(topic,params,clipNotes):null;
         const item = {
           ...base,
           id: kind + '-' + randomBytes(8).toString('hex'),
@@ -626,7 +650,113 @@ async function action(user, b) {
     persist();
     return { id };
   }
-  if(['saveStory','inspect','editStory','testFrame','make'].includes(b.op)){
+  if (b.op === 'annotate') {
+    requireIt(item.completed && item.kind !== 'image', '仅已完成视频支持审片标注');
+    const opMode = b.mode === 'delete' ? 'delete' : 'add';
+    item.annotations ??= [];
+    if (opMode === 'delete') {
+      const noteId = text(b.noteId || '', 40);
+      requireIt(noteId, '缺少标注编号');
+      item.annotations = item.annotations.filter((a) => a.id !== noteId);
+      persist();
+      return { id: item.id, annotations: item.annotations };
+    }
+    requireIt(item.annotations.length < 50, '单个作品最多保留 50 条标注');
+    const rawTime = Number(b.time);
+    requireIt(Number.isFinite(rawTime) && rawTime >= 0 && rawTime <= 3600, '时间点无效');
+    const t = Math.round(rawTime * 10) / 10;
+    const allowedTracks = item.kind === 'clip'
+      ? (item.outputs || []).map((_, k) => 'result' + k)
+      : item.plan?.puff
+        ? ['zh', 'en']
+        : ['zh'];
+    const track = typeof b.track === 'string' && allowedTracks.includes(b.track) ? b.track : allowedTracks[0] || 'zh';
+    const lang = track === 'en' ? 'en' : 'zh';
+    const rawTags = Array.isArray(b.tags) ? b.tags : [];
+    const tags = [...new Set(rawTags.slice(0, 5).map((x) => text(String(x || ''), 20)).filter(Boolean))];
+    const note = text(b.note || '', 200);
+    requireIt(tags.length > 0 || note, '请选择问题标签或填写说明');
+    const matched = shotAtTime(item.plan?.shots, t, lang, actualCues(item));
+    item.annotations.push({
+      id: key().slice(0, 10),
+      time: t,
+      track,
+      lang,
+      shot: matched?.number || null,
+      shotLabel: matched?.label || '',
+      tags,
+      note,
+      at: Date.now(),
+      by: user.name,
+    });
+    item.annotations.sort((a, c) => a.time - c.time || a.at - c.at);
+    persist();
+    return { id: item.id, annotations: item.annotations };
+  }
+  if (b.op === 'reviseFromReview') {
+    requireIt(item.plan?.shots && item.completed && item.kind !== 'image', '当前作品暂不支持按标注新建修改版');
+    const notes = Array.isArray(item.annotations) ? item.annotations.map((a) => ({ ...a })) : [];
+    const basePlan = structuredClone(item.plan);
+    const wantAi = b.aiRevise === true && notes.length > 0;
+    let revisedPlan = null;
+    let warning = '';
+    if (wantAi) {
+      requireIt(!activeDraft.has(user.id), '正在处理分镜，请稍候');
+      activeDraft.add(user.id);
+      try {
+        revisedPlan = await reviseStoryPlan(basePlan, { instruction: '', annotations: notes });
+      } catch {
+        warning = 'AI 导演暂不可用，已保留原分镜和标注清单';
+      } finally {
+        activeDraft.delete(user.id);
+      }
+      requireIt(!user.disabled, '权限已撤销');
+    }
+    const finalPlan = revisedPlan || basePlan;
+    const clip = item.kind === 'clip';
+    const id = clip ? 'clip-' + randomBytes(8).toString('hex') : path.basename(savePlanWithRoot(finalPlan));
+    if (clip) fs.mkdirSync(path.join(files, id));
+    const copy = {
+      id,
+      kind: item.kind,
+      owner: user.id,
+      parent: item.id,
+      title: finalPlan.title || item.title,
+      created: Date.now(),
+      params: item.params,
+      character: item.character,
+      state: 'draft',
+      revisionNotes: notes,
+      plan: clip ? { ...finalPlan, revision: key() } : read(path.join(files, id, 'creator.json')),
+    };
+    if (revisedPlan) {
+      copy.prevPlan = basePlan;
+      copy.prevPlanFor = copy.plan.revision;
+    }
+    const chosenTest =
+      item.usedTest && db.items.find((x) => x.id === item.usedTest && x.parent === item.id && x.completed);
+    if (chosenTest && fs.existsSync(outFile(chosenTest))) {
+      await mediaRun('ffmpeg', [
+        '-v',
+        'error',
+        '-i',
+        outFile(chosenTest),
+        '-frames:v',
+        '1',
+        '-q:v',
+        '2',
+        path.join(dir(copy), id + '.jpg'),
+      ]);
+      copy.hasFrame = true;
+    } else if (item.hasFrame && fs.existsSync(path.join(film, item.id + '.jpg'))) {
+      fs.copyFileSync(path.join(film, item.id + '.jpg'), path.join(dir(copy), id + '.jpg'));
+      copy.hasFrame = true;
+    }
+    db.items.unshift(copy);
+    persist();
+    return { id, aiRevised: !!revisedPlan, ...(warning ? { warning } : {}) };
+  }
+  if(['saveStory','inspect','editStory','testFrame','make','reviseStory','undoStory'].includes(b.op)){
     requireIt(item.state==='draft'&&item.plan?.shots&&b.revision===item.plan.revision,'分镜已更新，请刷新后重试');
   }
   if(b.op==='saveStory'||b.op==='inspect'){
@@ -637,13 +767,62 @@ async function action(user, b) {
       savePlan(ROOT,film,{...plan,revision:item.plan.revision});
       item.plan=read(path.join(film,'creator.json'));
     }
-    if(item.testId&&db.items.find(x=>x.id===item.testId)?.title!==framePrompt(item))delete item.testId;
+    delete item.prevPlan;
+    delete item.prevPlanFor;
+    syncTestFrame(item);
     item.title=plan.title;
     item.review=b.op==='inspect'?{...reviewStory(item),ticket:key()}:undefined;
     persist();return {id:item.id};
   }
   if(b.op==='editStory'){
     delete item.review;persist();return {id:item.id};
+  }
+  if(b.op==='reviseStory'){
+    requireIt(!activeDraft.has(user.id),'正在处理分镜，请稍候');
+    const instruction=text(b.instruction||'',500);
+    const useNotes=b.useNotes===true&&Array.isArray(item.revisionNotes)&&item.revisionNotes.length>0;
+    requireIt(instruction||useNotes,'请填写修改意见');
+    const expectedRevision=item.plan.revision;
+    const snapshot=b.changes
+      ? validateStory({...item.plan,title:b.changes.title,titleEn:b.changes.titleEn,copy:b.changes.copy,copyEn:b.changes.copyEn,shots:b.changes.shots})
+      : structuredClone(item.plan);
+    activeDraft.add(user.id);
+    try{
+      const revised=await reviseStoryPlan(snapshot,{instruction,annotations:useNotes?item.revisionNotes:[]});
+      requireIt(!user.disabled,'权限已撤销');
+      requireIt(item.state==='draft'&&item.plan?.revision===expectedRevision,'分镜已更新，请刷新后重试');
+      requireIt(!db.tasks.some((t)=>t.item===item.id&&['running','waiting'].includes(t.state)),'任务仍在进行');
+      item.prevPlan=snapshot;
+      if(item.kind==='clip')item.plan={...revised,revision:key()};
+      else{
+        savePlan(ROOT,film,{...revised,revision:item.plan.revision});
+        item.plan=read(path.join(film,'creator.json'));
+      }
+      item.prevPlanFor=item.plan.revision;
+      syncTestFrame(item);
+      item.title=revised.title;
+      delete item.review;
+      persist();
+      return {id:item.id};
+    }finally{
+      activeDraft.delete(user.id);
+    }
+  }
+  if(b.op==='undoStory'){
+    requireIt(item.prevPlan?.shots&&(!item.prevPlanFor||item.prevPlanFor===item.plan.revision),'没有可撤回的上一版分镜');
+    const restored=validateStory(item.prevPlan);
+    if(item.kind==='clip')item.plan={...restored,revision:key()};
+    else{
+      savePlan(ROOT,film,{...restored,revision:item.plan.revision});
+      item.plan=read(path.join(film,'creator.json'));
+    }
+    delete item.prevPlan;
+    delete item.prevPlanFor;
+    syncTestFrame(item);
+    item.title=restored.title;
+    delete item.review;
+    persist();
+    return {id:item.id};
   }
   if(b.op==='testFrame'){
     requireIt(!activeDraft.has(user.id),'正在处理分镜或首帧');
@@ -749,7 +928,7 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 const publicAssets = new Map();
-for (const name of ['front.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg']) {
+for (const name of ['front.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'review-helpers.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg']) {
   const file = path.join(ROOT, name === 'ui.css' ? 'studio/creator' : 'studio/remote', name);
   const body = fs.readFileSync(file);
   const contentType = { js: 'text/javascript', css: 'text/css', jpg: 'image/jpeg' }[name.split('.').pop()];
@@ -757,7 +936,7 @@ for (const name of ['front.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'front.
 }
 const version = digest(Buffer.concat([...publicAssets.values()].map((a) => a.body))).slice(0, 16);
 const versioned = (s) =>
-  s.replace(/(front\.js|ops\.js|guide\.js|prompt-guide\.js|parameters\.js|ui\.css|front\.css|sample\.jpg)(?=['"])/g, '$1?v=' + version);
+  s.replace(/(front\.js|ops\.js|guide\.js|prompt-guide\.js|review-helpers\.js|parameters\.js|ui\.css|front\.css|sample\.jpg)(?=['"])/g, '$1?v=' + version);
 for (const assetName of ['/front.js', '/guide.js']) {
   const asset = publicAssets.get(assetName);
   asset.body = Buffer.from(versioned(asset.body.toString()));

@@ -1,6 +1,7 @@
 import {ask,validate} from '../creator/plan.mjs';
 import {price} from './parameters.js';
 import {IMAGE_ENHANCE_OUTLINE,VIDEO_ENHANCE_OUTLINE} from './prompt-guide.js';
+import {formatAnnotationsPrompt} from './review-helpers.js';
 
 function clean(s,length,required=false){
   if(typeof s!=='string'||s.trim().length>length||(required&&!s.trim()))throw Error('UI 请检查分镜必填项及字数');
@@ -9,6 +10,30 @@ function clean(s,length,required=false){
 const PUFF_LOCK='写实白色小比熊泡芙，保持参考图身份，双眼自然睁开。';
 const NO_TEXT_LOCK='不加字幕、文字或水印。';
 const BAD_REPLY=/^(抱歉|对不起|好的|以下|提示词[:：]|作为AI|无法|不能|请提供)/;
+
+function normalizeDurations(shots,seconds,field='duration'){
+  const valid=shots.every((s)=>{
+    const d=Number(s[field]);
+    return Number.isFinite(d)&&d>=0.5&&d<=seconds&&Math.abs(d*10-Math.round(d*10))<=0.001;
+  });
+  if(valid){
+    const total=shots.reduce((a,s)=>a+Number(s[field]),0);
+    if(Math.abs(total-seconds)<=0.001){
+      shots.forEach((s)=>{s[field]=Math.round(Number(s[field])*10)/10;});
+      return;
+    }
+  }
+  const weights=shots.map(s=>Number(s[field])>0?Number(s[field]):1);
+  const sum=weights.reduce((a,b)=>a+b,0);
+  let cursor=0,prev=0;
+  shots.forEach((s,i)=>{
+    cursor+=weights[i];
+    const end=Math.round((seconds*10-5*weights.length)*cursor/sum);
+    s[field]=(end-prev+5)/10;
+    prev=end;
+  });
+}
+
 export async function enhanceImagePrompt(rawPrompt,opts={}){
   const raw=typeof rawPrompt==='string'?rawPrompt.trim():'';
   if(!raw||process.env.STUDIO_DISABLE_PROMPT_ENHANCE==='1')return raw;
@@ -75,27 +100,123 @@ export function validateStory(plan){
  if(Math.abs(shots.reduce((a,s)=>a+s.duration,0)-plan.seconds)>.001)throw Error('UI 镜头总时长应为 '+plan.seconds+' 秒');
  return {mode:'clip',topic:plan.topic,seconds:plan.seconds,title:clean(plan.title,30,true),copy:clean(plan.copy,700,true),shots};
 }
-export async function draftClip(topic,params){
+export async function draftClip(topic,params,notes=''){
  const {seconds,ratio}=params;
  const n=Math.max(2,Math.ceil(seconds/3));
+ const trimmedNotes=typeof notes==='string'?notes.trim().slice(0,1500):'';
+ const notesPart=trimmedNotes
+   ? '\n参考笔记/素材（仅提炼核心观点与节奏结构，保持原创，不搬运原文、不编造未提及的数据或来源）：'+JSON.stringify(trimmedNotes)
+   : '';
  const reply=await ask(`你是短视频分镜导演。将用户创意拆成一条 ${seconds} 秒、画幅 ${ratio} 的原创视频，正好 ${n} 镜。主体外观、空间关系、色温光源与动作衔接保持连贯。首镜呈现吸引力，末镜给出明确结果。严格保留用户的画面和声音要求。没有指定对话则不添加台词或旁白。用简体中文写画面和调度，原台词保留原语言。画面维度参考：${IMAGE_ENHANCE_OUTLINE}。动态维度参考：${VIDEO_ENHANCE_OUTLINE}。camera 写景别、拍摄角度与克制运镜（可含焦段/景深），visual 写可见主体细节、场景、时间光线与连续动作起止，sound 写环境声和音效，zh 只写实际说出的短句。不要配乐。只返回 JSON。
 {"title":"30字以内","copy":"发布文案","shots":[{"duration":2,"visual":"","camera":"","sound":"","speaker":"","zh":""}]}
-用户创意 ${JSON.stringify(topic)}`);
+用户创意 ${JSON.stringify(topic)}${notesPart}`);
  let d;
  try{d=JSON.parse(reply.slice(reply.indexOf('{'),reply.lastIndexOf('}')+1))}
  catch{throw Error('UI 分镜格式不完整，请重新生成')}
  if(!Array.isArray(d?.shots)||d.shots.length<2||d.shots.length>Math.min(16,seconds*2))throw Error('UI 分镜数量与时长不符，请重试');
- const weights=d.shots.map(s=>Number(s.duration)>0?Number(s.duration):1);
- const sum=weights.reduce((a,b)=>a+b,0);
- let cursor=0,prev=0;
- d.shots.forEach((s,i)=>{
-   cursor+=weights[i];
-   const end=Math.round((seconds*10-5*weights.length)*cursor/sum);
-   s.duration=(end-prev+5)/10;
-   prev=end;
- });
+ normalizeDurations(d.shots,seconds,'duration');
  return validateStory({...d,mode:'clip',topic,seconds});
 }
+
+export async function reviseStoryPlan(plan,opts={}){
+  if(!plan||!Array.isArray(plan.shots)||!plan.shots.length)throw Error('UI 当前分镜不可修改');
+  if(process.env.STUDIO_DISABLE_AI_REVISE==='1'&&!opts.askFn)throw Error('UI AI 导演微调暂不可用');
+  const {instruction='',annotations=[],askFn=ask,timeoutMs=35000}=opts;
+  const cleanInst=typeof instruction==='string'?instruction.trim():'';
+  const notesText=formatAnnotationsPrompt(annotations);
+  if(!cleanInst&&!notesText)throw Error('UI 请填写修改意见');
+  const maxShots=Math.min(16,Math.floor(plan.seconds*2));
+  const modeRules=plan.puff
+    ? [
+        '硬规则（泡芙双语）：',
+        '1. 第 1 镜必须由“爸爸”开场先开口（shots[0].speaker === "爸爸"），整条片子必须包含至少 1 镜“泡芙”本人开口。speaker 只能是 "爸爸" 或 "泡芙"。',
+        '2. 每镜必须同时有中文台词 zh（不超过 64 字，含中文）和纯英文台词 en（不超过 120 字，不含中文）；保留 titleEn（不超过 90 字）与 copyEn（不超过 700 字）。',
+        '3. 镜头数 2–'+maxShots+' 镜，每镜 duration 和 enDuration 至少 0.5 秒，中文总时长与英文总时长均严格等于 '+plan.seconds+' 秒。',
+        '4. 保持泡芙（写实白色小比熊）形象、场景连贯、动作自然克制，不加字幕/水印/配乐。',
+      ].join('\n')
+    : plan.mode==='cards'
+      ? [
+          '硬规则（知识口播）：',
+          '1. speaker 固定为 "旁白"，英文相关字段留空，title 不超过 50 字，copy 不超过 700 字，每镜 zh 不超过 64 字。',
+          '2. 镜头数 2–'+maxShots+' 镜，每镜 duration 至少 0.5 秒，总时长严格等于 '+plan.seconds+' 秒。',
+        ].join('\n')
+      : [
+          '硬规则（通用视频）：',
+          '1. title 不超过 30 字，copy 不超过 700 字，每镜 visual 不超过 300 字，camera 不超过 80 字，sound 不超过 100 字，zh 不超过 120 字。',
+          '2. 镜头数 2–'+maxShots+' 镜，每镜 duration 至少 0.5 秒，总时长严格等于 '+plan.seconds+' 秒。没有要求对话时不要强行添加台词。',
+        ].join('\n');
+  const currentPayload={
+    mode:plan.mode,
+    seconds:plan.seconds,
+    puff:!!plan.puff,
+    title:plan.title,
+    ...(plan.puff?{titleEn:plan.titleEn,copyEn:plan.copyEn}:{}),
+    copy:plan.copy,
+    shots:plan.shots,
+  };
+  const promptText=[
+    '你是资深短视频分镜导演。请根据用户的修改指令和/或审片标注，对现有分镜进行精准微调。',
+    '原则：只修改用户指出或标注提到的问题，尽量保留其余已满意镜头的结构、连贯性与原意。',
+    '画面维度参考：'+IMAGE_ENHANCE_OUTLINE+'。动态维度参考：'+VIDEO_ENHANCE_OUTLINE+'。',
+    modeRules,
+    notesText?'审片标注清单：\n'+notesText:'',
+    cleanInst?'用户修改指令：'+JSON.stringify(cleanInst):'',
+    '当前分镜 JSON：'+JSON.stringify(currentPayload),
+    '只返回一个完整 JSON 对象，包含 title、copy'+(plan.puff?'、titleEn、copyEn':'')+' 和 shots 数组，不要代码块，不要额外解释。',
+  ].filter(Boolean).join('\n\n');
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  let reply;
+  try{
+    reply=await Promise.race([
+      Promise.resolve().then(()=>askFn(promptText,{signal:controller.signal})),
+      new Promise((_,reject)=>{controller.signal.addEventListener('abort',()=>reject(new Error('timeout')),{once:true});}),
+    ]);
+  }catch{
+    throw Error('UI AI 导演响应超时或暂不可用，请稍后重试');
+  }finally{
+    clearTimeout(timer);
+  }
+  if(typeof reply!=='string'||!reply.trim()||BAD_REPLY.test(reply.trim())){
+    throw Error('UI AI 导演返回格式不完整，请重试');
+  }
+  let d;
+  try{
+    const start=reply.indexOf('{'),end=reply.lastIndexOf('}');
+    if(start<0||end<=start)throw new Error('no json');
+    d=JSON.parse(reply.slice(start,end+1));
+  }catch{
+    throw Error('UI AI 导演返回格式不完整，请重试');
+  }
+  if(!Array.isArray(d?.shots)||d.shots.length<2||d.shots.length>maxShots){
+    throw Error('UI 修改后的分镜数量与时长不符，请重试');
+  }
+  const shots=d.shots.map((s)=>({...s}));
+  normalizeDurations(shots,plan.seconds,'duration');
+  if(plan.puff){
+    const hasEnDur=shots.some((s)=>Number(s.enDuration)>0);
+    if(!hasEnDur){
+      shots.forEach((s)=>{s.enDuration=s.duration;});
+    }else{
+      shots.forEach((s)=>{
+        if(!(Number(s.enDuration)>0))s.enDuration=s.duration;
+      });
+      normalizeDurations(shots,plan.seconds,'enDuration');
+    }
+  }
+  const merged={
+    ...plan,
+    title:typeof d.title==='string'&&d.title.trim()?d.title:plan.title,
+    copy:typeof d.copy==='string'&&d.copy.trim()?d.copy:plan.copy,
+    ...(plan.puff?{
+      titleEn:typeof d.titleEn==='string'&&d.titleEn.trim()?d.titleEn:plan.titleEn,
+      copyEn:typeof d.copyEn==='string'&&d.copyEn.trim()?d.copyEn:plan.copyEn,
+    }:{}),
+    shots,
+  };
+  return validateStory(merged);
+}
+
 export function quote(item){
  const {kind,params,plan}=item;
  const runs=kind==='cards'?0:plan.mode==='sync'?2:1;

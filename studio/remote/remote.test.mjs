@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,7 +7,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { quota } from './quota.mjs';
-import { enhanceImagePrompt, framePrompt } from './story.mjs';
+import { enhanceImagePrompt, framePrompt, reviseStoryPlan } from './story.mjs';
+import { shotAtTime, formatTimestamp, suggestCodeRender } from './review-helpers.js';
 import { guidePayload, IMAGE_GUIDE, VIDEO_GUIDE } from './prompt-guide.js';
 import { normalized, price } from './parameters.js';
 import { validate } from '../creator/plan.mjs';
@@ -407,4 +409,332 @@ test('泡芙身份硬约束由程序确定性兜底，长提示词不被异常�
     if (prev === undefined) delete process.env.STUDIO_DISABLE_PROMPT_ENHANCE;
     else process.env.STUDIO_DISABLE_PROMPT_ENHANCE = prev;
   }
+});
+
+test('时间戳镜头映射与双轨分流启发式判断', () => {
+  const puffShots = [
+    { duration: 2.0, enDuration: 2.5 },
+    { duration: 3.0, enDuration: 2.0 },
+    { duration: 3.0, enDuration: 3.5 },
+  ];
+  assert.equal(shotAtTime(puffShots, 0, 'zh').label, '镜头 01');
+  assert.equal(shotAtTime(puffShots, 1.9, 'zh').label, '镜头 01');
+  assert.equal(shotAtTime(puffShots, 2.0, 'zh').label, '镜头 02');
+  assert.equal(shotAtTime(puffShots, 2.2, 'en').label, '镜头 01');
+  assert.equal(shotAtTime(puffShots, 2.5, 'en').label, '镜头 02');
+  assert.equal(shotAtTime(puffShots, 99, 'zh').label, '镜头 03');
+  assert.equal(formatTimestamp(65.3), '01:05.3');
+  assert.equal(formatTimestamp(4.0), '00:04');
+
+  // 知识讲解/清单/对比建议切到 0 点数知识口播
+  assert.ok(suggestCodeRender('3个提高AI写作效率的实用技巧对比')?.suggest);
+  assert.ok(suggestCodeRender('为什么手机拍风扇叶片看起来在倒转？')?.suggest);
+  assert.ok(suggestCodeRender('2027年GEO优化避坑指南与步骤拆解')?.suggest);
+
+  // 实拍/萌宠/电影感/运镜不误触知识口播提示
+  assert.equal(suggestCodeRender('一颗绿苹果沿桌面滚动，镜头缓慢跟随，在小狗鼻尖前停下。'), null);
+  assert.equal(suggestCodeRender('泡芙在窗边晒太阳，抬头看爸爸'), null);
+  assert.equal(suggestCodeRender('清晨阳光洒在海边，航拍慢动作推进'), null);
+  assert.equal(suggestCodeRender('短词'), null);
+});
+
+test('AI 导演微调 reviseStoryPlan 严格校验泡芙硬约束、时长归一与超时 AbortSignal', async () => {
+  const puffPlan = {
+    mode: 'sync',
+    seconds: 8,
+    puff: true,
+    platform: '抖音 + YouTube Shorts',
+    topic: '泡芙藏闹钟',
+    audience: '',
+    notes: '',
+    title: '泡芙把闹钟藏了',
+    titleEn: 'Puff Hid the Alarm',
+    copy: '周一也想多睡一会 #比熊',
+    copyEn: 'Monday mood #bichon',
+    shots: [
+      { speaker: '爸爸', duration: 2, enDuration: 2, zh: '泡芙，我闹钟呢？', en: 'Puff, where is my alarm?', visual: '爸爸低头找闹钟', camera: '中景', sound: '清晨房间环境声' },
+      { speaker: '泡芙', duration: 2, enDuration: 2, zh: '周一不准响。', en: 'No alarms on Monday.', visual: '泡芙坐枕头旁', camera: '近景', sound: '轻呼吸声' },
+      { speaker: '爸爸', duration: 2, enDuration: 2, zh: '那我迟到怎么办？', en: 'What if I am late?', visual: '爸爸无奈摊手', camera: '中景', sound: '环境声' },
+      { speaker: '泡芙', duration: 2, enDuration: 2, zh: '带我一起翘班。', en: 'Take me off work.', visual: '泡芙歪头眨眼', camera: '特写', sound: '轻爪声' },
+    ],
+  };
+
+  // 正常微调 + 自动把偏差时长按比例归一到 8 秒
+  const revised = await reviseStoryPlan(puffPlan, {
+    instruction: '第 2 镜泡芙先翻白眼再反问',
+    askFn: async () => JSON.stringify({
+      title: '泡芙拒接周一闹钟',
+      titleEn: 'Puff Rejects Monday',
+      copy: '泡芙说周一不准响 #比熊',
+      copyEn: 'Puff says no Monday #bichon',
+      shots: [
+        { speaker: '爸爸', duration: 2, enDuration: 2, zh: '泡芙，我闹钟呢？', en: 'Puff, where is my alarm?', visual: '爸爸在床头翻找闹钟', camera: '中景平视', sound: '清晨环境声' },
+        { speaker: '泡芙', duration: 3, enDuration: 3, zh: '翻个白眼，周一不准响。', en: 'Monday alarms are banned.', visual: '泡芙先翻白眼再歪头反问', camera: '近景浅景深', sound: '轻哼声' },
+        { speaker: '爸爸', duration: 2, enDuration: 2, zh: '迟到了谁买零食？', en: 'Who buys your treats?', visual: '爸爸举起零食袋', camera: '中景', sound: '袋子摩擦声' },
+        { speaker: '泡芙', duration: 3, enDuration: 3, zh: '那我现在还给你。', en: 'Fine, here it is.', visual: '泡芙叼出闹钟放桌上', camera: '特写', sound: '闹钟轻放声' },
+      ],
+    }),
+  });
+  assert.equal(revised.title, '泡芙拒接周一闹钟');
+  assert.equal(revised.shots[0].speaker, '爸爸');
+  assert.ok(revised.shots.some((s) => s.speaker === '泡芙'));
+  assert.ok(Math.abs(revised.shots.reduce((a, s) => a + s.duration, 0) - 8) < 0.001);
+  assert.ok(Math.abs(revised.shots.reduce((a, s) => a + s.enDuration, 0) - 8) < 0.001);
+
+  // 违反泡芙爸爸开场规则必须被 validateStory 拦截
+  await assert.rejects(
+    () => reviseStoryPlan(puffPlan, {
+      instruction: '改开场',
+      askFn: async () => JSON.stringify({
+        ...puffPlan,
+        shots: puffPlan.shots.map((s) => ({ ...s, speaker: '泡芙' })),
+      }),
+    }),
+    /爸爸先开口/,
+  );
+
+  // 超时必须触发 AbortSignal
+  let aborted = false;
+  await assert.rejects(
+    () => reviseStoryPlan(puffPlan, {
+      instruction: '测试超时',
+      timeoutMs: 25,
+      askFn: (_q, { signal }) => new Promise((resolve) => {
+        signal.addEventListener('abort', () => { aborted = true; }, { once: true });
+        setTimeout(() => resolve('{}'), 300);
+      }),
+    }),
+    /超时/,
+  );
+  assert.equal(aborted, true);
+});
+
+test('审片标注增删鉴权、按标注新建修改版不破坏原成品、AI 导演微调与撤回上版', async (t) => {
+  // 本地模拟 Magpie /v1/chat/completions
+  let mockFail = false;
+  const mockMagpie = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      if (mockFail) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'down' }));
+      }
+      const replyPlan = {
+        title: 'AI导演修改版标题',
+        copy: 'AI导演修改后的发布文案 #测试',
+        shots: [
+          { duration: 3, visual: '修改后的镜头一画面', camera: '近景缓推', sound: '环境声', speaker: '', zh: '第一句修改台词' },
+          { duration: 3, visual: '修改后的镜头二画面', camera: '特写', sound: '轻笑声', speaker: '', zh: '第二句修改台词' },
+        ],
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(replyPlan) } }] }));
+    });
+  });
+  await new Promise((r) => mockMagpie.listen(0, '127.0.0.1', r));
+  const magpiePort = mockMagpie.address().port;
+  t.after(() => mockMagpie.close());
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-review-'));
+  const origin = 'https://studio.test';
+  const itemId = 'clip-review0001';
+  fs.mkdirSync(path.join(home, 'films', itemId), { recursive: true });
+  // 预置一个已完成成品视频（属于 admin）和一个普通成员
+  const adminCode = 'admin-review-code-01';
+  const memberCode = 'member-review-code-01';
+  const { createHash } = await import('node:crypto');
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  fs.writeFileSync(path.join(home, '管理员登录码.txt'), adminCode + '\n');
+  fs.writeFileSync(path.join(home, 'studio.json'), JSON.stringify({
+    users: [
+      { id: 'admin', name: '管理员', code: sha(adminCode), groups: ['puff', 'second'] },
+      { id: 'u2', name: '成员B', code: sha(memberCode), groups: ['second'] },
+    ],
+    groups: [
+      { id: 'puff', label: '泡芙', profile: 'paofu', dy: '', yt: '', channel: '' },
+      { id: 'second', label: '第二组', profile: '', dy: '', yt: '', channel: '' },
+    ],
+    items: [
+      {
+        id: itemId,
+        owner: 'admin',
+        kind: 'clip',
+        title: '原成品视频',
+        created: Date.now(),
+        params: { model: 'Veo 3.1 - Fast', ratio: '9:16', source: '帧', seconds: 6, count: 1 },
+        state: 'approved',
+        completed: true,
+        outputs: [{ width: 720, height: 1280, format: 'mp4' }],
+        plan: {
+          mode: 'clip',
+          topic: '测试创意',
+          seconds: 6,
+          title: '原成品视频',
+          copy: '原文案',
+          revision: 'rev-orig',
+          shots: [
+            { duration: 2.5, visual: '第一镜原画面', camera: '中景', sound: '', speaker: '', zh: '' },
+            { duration: 3.5, visual: '第二镜原画面', camera: '近景', sound: '', speaker: '', zh: '' },
+          ],
+        },
+      },
+    ],
+    sessions: [],
+    tasks: [],
+    usage: [],
+  }));
+
+  const child = spawn(process.execPath, ['studio/remote/server.mjs'], {
+    env: {
+      ...process.env,
+      STUDIO_PUBLIC_PORT: '0',
+      STUDIO_DATA: home,
+      STUDIO_ORIGIN: origin,
+      EGO_BIN: '/usr/bin/false',
+      STUDIO_DISABLE_PROMPT_ENHANCE: '1',
+      MAGPIE_BASE_URL: 'http://127.0.0.1:' + magpiePort + '/v1',
+    },
+  });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill();
+      await once(child, 'exit');
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const url = 'http://127.0.0.1:' + (await once(child.stdout, 'data'))[0].toString().trim().split(' ').at(-1);
+
+  const loginAs = async (code) => {
+    const r = await fetch(url + '/login', {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    assert.equal(r.status, 200);
+    return r.headers.get('set-cookie').split(';')[0];
+  };
+  const post = async (cookie, body) => {
+    const r = await fetch(url + '/action', {
+      method: 'POST',
+      headers: { origin, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  const getData = async (cookie) => (await fetch(url + '/data', { headers: { cookie } })).json();
+
+  const adminCookie = await loginAs(adminCode);
+  const memberCookie = await loginAs(memberCode);
+
+  // 1. 越权校验：成员B 不能给 admin 的成品添加标注
+  const denied = await post(memberCookie, { op: 'annotate', id: itemId, mode: 'add', time: 3.1, track: 'result0', tags: ['口型不对'], note: '越权测试' });
+  assert.equal(denied.status, 400);
+  assert.match(denied.body.error, /未找到项目/);
+
+  // 2. 正常添加标注，服务端自动映射到镜头 02（2.5s..6.0s）
+  const added = await post(adminCookie, { op: 'annotate', id: itemId, mode: 'add', time: 3.14, track: 'result0', tags: ['口型不对'], note: '3秒处张嘴慢半拍' });
+  assert.equal(added.status, 200);
+  let state = await getData(adminCookie);
+  let orig = state.items.find((x) => x.id === itemId);
+  assert.equal(orig.annotations.length, 1);
+  assert.equal(orig.annotations[0].time, 3.1);
+  assert.equal(orig.annotations[0].shot, 2);
+  assert.equal(orig.annotations[0].shotLabel, '镜头 02');
+
+  // 3. 按标注新建修改版（AI 导演成功）：不破坏原成品
+  const revisedCopy = await post(adminCookie, { op: 'reviseFromReview', id: itemId, aiRevise: true });
+  assert.equal(revisedCopy.status, 200);
+  assert.equal(revisedCopy.body.aiRevised, true);
+  const newId = revisedCopy.body.id;
+  assert.notEqual(newId, itemId);
+  state = await getData(adminCookie);
+  orig = state.items.find((x) => x.id === itemId);
+  assert.equal(orig.state, 'approved');
+  assert.equal(orig.title, '原成品视频');
+  let draftItem = state.items.find((x) => x.id === newId);
+  assert.equal(draftItem.state, 'draft');
+  assert.equal(draftItem.parent, itemId);
+  assert.equal(draftItem.title, 'AI导演修改版标题');
+  assert.equal(draftItem.revisionNotes.length, 1);
+  assert.equal(draftItem.hasPrevPlan, true);
+
+  // 4. 一键撤回上版 undoStory 恢复原分镜
+  const undone = await post(adminCookie, { op: 'undoStory', id: newId, revision: draftItem.plan.revision });
+  assert.equal(undone.status, 200);
+  state = await getData(adminCookie);
+  draftItem = state.items.find((x) => x.id === newId);
+  assert.equal(draftItem.title, '原成品视频');
+  assert.equal(draftItem.hasPrevPlan, false);
+
+  // 5. 分镜页再次调用 AI 导演微调 reviseStory + 版本冲突拦截
+  const stale = await post(adminCookie, { op: 'reviseStory', id: newId, revision: 'wrong-rev', instruction: '加快节奏' });
+  assert.equal(stale.status, 400);
+  const okRevise = await post(adminCookie, { op: 'reviseStory', id: newId, revision: draftItem.plan.revision, instruction: '加快节奏' });
+  assert.equal(okRevise.status, 200);
+  state = await getData(adminCookie);
+  draftItem = state.items.find((x) => x.id === newId);
+  assert.equal(draftItem.title, 'AI导演修改版标题');
+  assert.equal(draftItem.hasPrevPlan, true);
+
+  // 6. AI 故障时按标注新建修改版优雅降级保留原分镜和标注清单
+  mockFail = true;
+  const degraded = await post(adminCookie, { op: 'reviseFromReview', id: itemId, aiRevise: true });
+  assert.equal(degraded.status, 200);
+  assert.equal(degraded.body.aiRevised, false);
+  assert.match(degraded.body.warning, /保留原分镜/);
+  state = await getData(adminCookie);
+  const degradedItem = state.items.find((x) => x.id === degraded.body.id);
+  assert.equal(degradedItem.title, '原成品视频');
+  assert.equal(degradedItem.revisionNotes.length, 1);
+
+  // 7. 删除标注
+  const noteId = orig.annotations[0].id;
+  const del = await post(adminCookie, { op: 'annotate', id: itemId, mode: 'delete', noteId });
+  assert.equal(del.status, 200);
+  state = await getData(adminCookie);
+  assert.equal(state.items.find((x) => x.id === itemId).annotations.length, 0);
+});
+
+test('回归：合法时长不被归一破坏、events.json cues 优先映射镜头、人工保存后清除旧撤销快照', async () => {
+  // 1. 合法的非均匀时长 [1, 7] 原样保留，且省略 enDuration 时直接继承 duration
+  const puffPlan = {
+    mode: 'sync',
+    seconds: 8,
+    puff: true,
+    platform: '抖音 + YouTube Shorts',
+    topic: '测试时长',
+    audience: '',
+    notes: '',
+    title: '原标题',
+    titleEn: 'Orig',
+    copy: '原文案',
+    copyEn: 'Orig copy',
+    shots: [
+      { speaker: '爸爸', duration: 1, enDuration: 1, zh: '泡芙看这里。', en: 'Puff look.', visual: '爸爸喊泡芙', camera: '中景', sound: '环境声' },
+      { speaker: '泡芙', duration: 7, enDuration: 7, zh: '我听着呢。', en: 'I am listening.', visual: '泡芙歪头', camera: '近景', sound: '轻呼吸' },
+    ],
+  };
+  const kept = await reviseStoryPlan(puffPlan, {
+    instruction: '只改标题',
+    askFn: async () => JSON.stringify({
+      title: '新标题',
+      titleEn: 'New Title',
+      copy: '原文案',
+      copyEn: 'Orig copy',
+      shots: [
+        { speaker: '爸爸', duration: 1, zh: '泡芙看这里。', en: 'Puff look.', visual: '爸爸喊泡芙', camera: '中景', sound: '环境声' },
+        { speaker: '泡芙', duration: 7, zh: '我听着呢。', en: 'I am listening.', visual: '泡芙歪头', camera: '近景', sound: '轻呼吸' },
+      ],
+    }),
+  });
+  assert.deepEqual(kept.shots.map((s) => s.duration), [1, 7]);
+  assert.deepEqual(kept.shots.map((s) => s.enDuration), [1, 7]);
+
+  // 2. 知识口播有实际 cues 时按 cues 映射镜头（如第 1 镜配音延长至 5.2s，第 4 秒仍属镜头 01）
+  const planShots = [{ duration: 3 }, { duration: 3 }];
+  const cues = [{ t0: 0, t1: 5.2 }, { t0: 5.2, t1: 8.5 }];
+  assert.equal(shotAtTime(planShots, 4.0, 'zh', cues).label, '镜头 01');
+  assert.equal(shotAtTime(planShots, 5.5, 'zh', cues).label, '镜头 02');
 });

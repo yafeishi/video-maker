@@ -490,3 +490,30 @@ progress::-webkit-progress-value {
 @media (max-width: 780px) { .guide-grid { grid-template-columns: 1fr; } }
 
 #notice { pointer-events: none; }
+
+/* 审片标注放大台、双轨分流提示、参考素材与 AI 导演微调 */
+.stage.review-expanded { grid-template-columns: 1fr; }
+.stage.review-expanded .review-panel video { max-height: 76vh; width: 100%; background: #0a0b0d; }
+.track-hint { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 10px; background: #c3f77b0e; border: 1px solid #c3f77b3d; font-size: 13px; color: #dce3d1; }
+.ref-notes { margin-top: 2px; }
+.ref-notes summary { color: var(--dim); font-size: 13px; cursor: pointer; }
+.ref-notes textarea { margin-top: 8px; width: 100%; min-height: 86px; }
+.review-notes { gap: 12px; }
+.note-composer { padding: 12px; border-radius: 12px; background: #181a1f; border: 1px solid #2e323a; }
+.note-composer[hidden] { display: none; }
+.note-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.note-tags .selected { background: var(--acc); color: #111; border-color: var(--acc); }
+.note-list { gap: 8px; }
+.note-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: 10px; background: #181a1f; border: 1px solid #292c33; font-size: 13px; }
+.note-badge { padding: 3px 8px; border-radius: 999px; background: #262930; border: 1px solid #393e48; color: var(--acc); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
+button.note-badge:hover { border-color: var(--acc); background: #2c3128; }
+.note-body { flex: 1 1 180px; color: #e2e4e9; word-break: break-word; }
+.review-revise { padding-top: 8px; border-top: 1px solid #292c33; flex-wrap: wrap; gap: 10px; }
+.director-box { gap: 12px; }
+.director-form { display: flex; gap: 8px; align-items: center; }
+.director-form input { flex: 1 1 200px; min-width: 0; }
+.revision-notes { gap: 6px; padding: 10px; border-radius: 10px; background: #181a1f; border: 1px solid #292c33; }
+@media (max-width: 700px) {
+  .director-form { flex-direction: column; align-items: stretch; }
+  .track-hint { flex-direction: column; align-items: flex-start; }
+}

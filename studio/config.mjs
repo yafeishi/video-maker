@@ -108,7 +108,7 @@ export function normalizeBrief(raw) {
   brief.audience = asText(raw.audience, 120, '受众');
   if (raw.platforms != null && !Array.isArray(raw.platforms)) throw new Error('平台要是列表');
   const picked = raw.platforms == null ? (defaults.platforms || []) : raw.platforms;
-  if (picked.some(p => typeof p !== 'string' || !PLATFORMS.includes(p))) throw new Error('平台只能选视频号、抖音、X、小红书');
+  if (picked.some(p => typeof p !== 'string' || !PLATFORMS.includes(p))) throw new Error('平台只能选视频号、抖音、X、小红书、YouTube');
   const platforms = PLATFORMS.filter(p => picked.includes(p));
   brief.platforms = platforms;
   const language = asText(raw.language, 32, '语言') || 'zh-CN';

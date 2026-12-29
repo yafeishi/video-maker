@@ -6,7 +6,7 @@ import { normalizeStatus } from '../studio/config.mjs';
 export class GateError extends Error {}
 const need = (ok, msg) => { if (!ok) throw new GateError(msg); };
 
-export function applyGate(dir, cmd, { to = '', by = '', note = '' } = {}) {
+export function applyGate(dir, cmd, { to = '', by = '', note = '', heard = [] } = {}) {
   const file = path.join(dir, 'status.json');
   let line = ''; try { line = JSON.parse(fs.readFileSync(path.join(dir, 'brief.json'), 'utf8')).line || ''; } catch {}
   const prev = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
@@ -40,6 +40,24 @@ export function applyGate(dir, cmd, { to = '', by = '', note = '' } = {}) {
       st.notes = [st.notes, `[审批B驳回 ${now.slice(0, 10)}] ${note}`].filter(Boolean).join('\n').slice(-2000);
       break;
     default: need(false, '未知命令 ' + cmd);
+  }
+  const creator = path.join(dir, 'creator.json');
+  if (fs.existsSync(creator)) {
+    const plan = JSON.parse(fs.readFileSync(creator, 'utf8'));
+    if (cmd === 'approve-b') {
+      const langs = plan.puff ? ['zh', 'en'] : ['zh'];
+      need(langs.every(lang => Array.isArray(heard) && heard.includes(lang)), '请先逐版回听并确认台词、口型和字幕');
+      for (const lang of langs) {
+        const name = path.basename(dir) + (lang === 'en' ? '-en' : '');
+        need(fs.existsSync(path.join(dir, 'out', name + '.mp4')), '成片缺失，请退回重做');
+      }
+      p.reviewB.notes = ('已回听 ' + langs.join(' / ') + ' ' + note).trim();
+    }
+    const stages = { remix_pending_review:'分镜', remix_approved:'制作', remix_rejected:'改点中',
+      render_done:'交审', publish_approved:'拷发就绪', benchmark_ready:'分镜' };
+    st.stage = stages[p.state];
+    st.ops = p.state === 'render_done' ? '交审' : p.state === 'publish_approved' ? 'P0过' : '未交审';
+    if (!st.ownerLocked) st.owner = ['remix_pending_review','render_done','publish_approved'].includes(p.state) ? '用户' : '视频制作';
   }
   p.updatedAt = now;
   const next = normalizeStatus({ ...st, pipeline: p }, { line, prev, stamp: true });

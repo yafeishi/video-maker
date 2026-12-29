@@ -16,7 +16,7 @@ const [dir, cmd, ...rest] = process.argv.slice(2);
 const opt = k => { const i = rest.indexOf(k); return i >= 0 ? rest[i + 1] : ''; };
 if (!dir || !cmd) { console.error(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 8).join('\n')); process.exit(2); }
 let st;
-try { st = applyGate(dir, cmd, { to: rest[0], by: opt('--by'), note: opt('--note') }); }
+try { st = applyGate(dir, cmd, { to: rest[0], by: opt('--by'), note: opt('--note'), heard: (opt('--heard') || '').split(',') }); }
 catch (e) { if (e instanceof GateError) { console.error('✗ ' + e.message); process.exit(1); } throw e; }
 const g = gateOf(st.pipeline);
 console.log(`${path.basename(path.resolve(dir))}: ${g.state || '—'} ${g.label}${g.gate ? `（卡审批 ${g.gate}，等${g.owner}）` : ''}`);

@@ -96,3 +96,13 @@ tail_login.json
 secret.key
 finance.env
 # <<< finance-data exclusions <<<
+
+# >>> creator-studio runtime exclusions (login codes, works, ops data; never commit) >>>
+*登录码*
+studio.json
+studio.json.*
+puff-ops.json
+puff-ops.json.*
+studio-data/
+/services/
+# <<< creator-studio runtime exclusions <<<

@@ -1,0 +1,758 @@
+import { optionsFor, normalized, price, pool, labels } from './parameters.js';
+const $ = (s) => document.querySelector(s),
+  app = $('#app'),
+  modal = $('#modal');
+const h = (v) =>
+  String(v ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+const time = (n) =>
+  new Date(n).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+const types = { image: '生图', clip: '视频', puff: '泡芙双语', cards: '知识口播' };
+const keys = {
+  model: '模型',
+  ratio: '画幅',
+  source: '输入方式',
+  size: '分辨率',
+  seconds: '时长',
+  thinking: '思考强度',
+  count: '数量',
+};
+const prompts = {
+  image: '描述你想看到的画面、光线和风格…',
+  clip: '写下场景、镜头运动、动作和声音…',
+  puff: '今天爸爸和泡芙会聊什么？',
+  cards: '你想用 30 秒讲清楚什么？',
+};
+const examples = {
+  image: '白瓷小狗坐在青苹果旁，清晨窗光，低机位，浅景深',
+  clip: '一颗绿苹果沿桌面滚动，镜头缓慢跟随，在小狗鼻尖前停下。只有自然环境声。',
+  puff: '爸爸问泡芙为什么把闹钟藏起来，泡芙说周一也该休息。',
+  cards: '为什么手机拍风扇，叶片看起来在倒转？',
+};
+const action = (act, title, cls = '', attrs = '') =>
+  '<button type="button" class="' + cls + '" data-act="' + act + '" ' + attrs + '>' + h(title) + '</button>';
+const check = (name, label, value = 'yes', checked = false) =>
+  '<label class="row"><input type="checkbox" name="' +
+  name +
+  '" value="' +
+  h(value) +
+  '" ' +
+  (checked ? 'checked' : '') +
+  '>' +
+  h(label) +
+  '</label>';
+const field = (label, name, v = '', area = false, attrs = '') =>
+  '<label class="field">' +
+  h(label) +
+  (area
+    ? '<textarea name="' + name + '" ' + attrs + '>' + h(v) + '</textarea>'
+    : '<input name="' + name + '" value="' + h(v) + '" ' + attrs + '>') +
+  '</label>';
+const fmt = (k, v) => (k === 'seconds' ? v + ' 秒' : k === 'count' ? '×' + v : v);
+const line = (p) =>
+  Object.entries(p || {})
+    .map(([k, v]) => (k === 'thinking' ? '思考 ' + v : fmt(k, v)))
+    .join(' · ');
+let opsSeed = null;
+let lastUpdate = 0;
+let upload = '',
+  voice = 'sync';
+let data,
+  mode = 'image',
+  settings = {},
+  topic = '',
+  frame = '',
+  timer,
+  loading = false,
+  submitting = false;
+const page = () => location.hash.slice(1);
+const item = () => data?.items.find((i) => i.id === page());
+function toast(msg) {
+  const n = $('#notice');
+  n.textContent = msg;
+  n.hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => (n.hidden = true), 5500);
+}
+async function api(url, body) {
+  const r = await fetch(
+    '/' + url,
+    body
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : {},
+  );
+  const result = await r.json();
+  if (r.status === 401) {
+    opsSeed = null;
+    topic = frame = upload = '';
+    data = null;
+    render();
+    if (url === 'data') return null;
+  }
+  if (!r.ok) throw Error(result.error || '请稍后再试');
+  return result;
+}
+async function update(force = false) {
+  if (loading && !force) return;
+  loading = true;
+  try {
+    const previous = data,
+      was = item()?.pending || item()?.error || (item()?.review && item()?.testId && data.items.find(x=>x.id===item().testId)?.pending),
+      hash = page(),
+      d = await api('data');
+    if (!d) return;
+    data = d;
+    lastUpdate = Date.now();
+    if (
+      force ||
+      ((was || hash === 'library' || item()?.pending) &&
+        JSON.stringify(previous?.items) !== JSON.stringify(d.items))
+    )
+      render();
+    else if (!hash && $('#meter')) {
+      const content = meter();
+      if ($('#meter').innerHTML !== content) $('#meter').innerHTML = content;
+      const recent = list(3);
+      if ($('#recent') && JSON.stringify(previous?.items) !== JSON.stringify(d.items))
+        $('#recent').innerHTML = recent;
+      if (mode === 'image') {
+        const q = d.quota.find((x) => x.name === pool(settings.image)),
+          button = $('.composer .primary');
+        button.disabled = !!(q.limit && q.used + q.pending + settings.image.count > q.limit);
+        $('.bottom small').textContent = button.disabled
+          ? '本轮额度不足'
+          : '今日已用 ' + q.today + ' 张 · 每日免费 ' + (q.limit ?? '—') + ' 张';
+      }
+    }
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    loading = false;
+  }
+}
+function meter() {
+  const b = data.balance;
+  const q = data.quota;
+  return `<div class="spread"><h2>${h(b?.plan === 'PRO' ? 'Pro' : b?.plan || 'Flow')} 每日免费额度</h2><div class="flex"><small>Nano Banana 3 · 今天已用 ${q.reduce((n, x) => n + x.today, 0)} 张</small>${action('refresh', '刷新', 'small')}</div></div>
+ <div class="meters">${q
+   .map(
+     (
+       x,
+     ) => `<div class="bucket ${mode === 'image' && x.name === pool(settings.image) ? 'current' : ''}"><div class="spread"><strong>${labels[x.name]}</strong><span>每日免费 <b>${x.limit ?? '—'}</b> 张</span></div>
+ <div>今天已用 <b class="accent">${x.today}</b> 张${x.pending ? ' · 制作中 ' + x.pending + ' 张' : ''}</div>
+ <progress value="${x.used}" max="${x.limit || 1}"></progress><small>本轮已用 ${x.used} 张 · ${x.reset ? '预计 ' + time(x.reset) + ' 重置' : '首张起算 24 小时'}</small></div>`,
+   )
+   .join('')}</div>
+ <p class="hint">按北京时间统计已确认出图，含今日补录 ${q.reduce((n, x) => n + x.manual, 0)} 张。未登记的站外生成不计入。每日免费额度为方案上限，每档自首张起 24 小时重置。</p>
+ ${['clip', 'puff'].includes(mode) && b ? `<small>视频余额 ${b.credits} 点 · ${data.balanceDirty ? '待更新' : time(b.at) + ' 同步'} · 点数重置 ${h(b.reset)}</small>` : ''}`;
+}
+function placeholder(i, k = 0) {
+  const bytes = i.quick?.[k];
+  return bytes && /^[a-zA-Z0-9+/=]+$/.test(bytes)
+    ? 'style="background-image:url(data:image/webp;base64,' + bytes + ')"'
+    : '';
+}
+function list(max) {
+  const archived = page() === 'archive';
+  const selected = data.items.filter((i) => !!i.archived === archived);
+  return selected.length
+    ? `<div class="projects">${selected
+        .slice(0, max)
+        .map(
+          (i) =>
+            `<a class="project" href="#${i.id}"><div class="thumb" ${placeholder(i)}>${i.completed ? '<img loading="lazy" decoding="async" alt="" src="/preview/' + i.id + '/' + (i.kind!=='clip' && i.plan?.shots ? 'cover' : 'result0') + '/thumb.webp">' : ''}<span class="pill">${types[i.kind]} · ${h(i.status)}</span></div><h3>${h(i.title)}</h3><small>${time(i.created)} · ${h(i.params.model || '30 秒')}</small></a>`,
+        )
+        .join('')}</div>`
+    : archived
+      ? '<div class="empty">没有归档作品。</div>'
+      : '<div class="empty">写下第一个想法，生成的作品会保存在这里。</div>';
+}
+function home() {
+  const p = (settings[mode] = normalized(mode, settings[mode]));
+  const opts = optionsFor(mode, p);
+  const images = data.items.filter((i) => i.completed && i.kind === 'image');
+  const q = data.quota.find((x) => x.name === pool(p));
+  const frameOpt = images
+    .flatMap((i) =>
+      i.outputs.map(
+        (o, k) =>
+          `<option value="${i.id}:${k}" ${frame === i.id + ':' + k ? 'selected' : ''}>${h(i.title.slice(0, 22))} #${k + 1}</option>`,
+      ),
+    )
+    .join('');
+  const limit = mode === 'image' && q.limit && q.used + q.pending + p.count > q.limit;
+  return `<h1>今天想做点什么？</h1>
+ ${guide(0)}
+ <p class="hint">${mode==='image'?'图片可用作视频首帧。选「视频」先写分镜，检查完再花积分。':'写清主角、场景、动作和结尾。先生成分镜，检查通过后由你确认制作。'}</p>
+ <div class="hero"><form class="composer" data-op="create">
+ <div class="modes">${Object.keys(types)
+   .map((k) => action(k, types[k], mode === k ? 'selected' : ''))
+   .join('')}</div>
+ <textarea name="topic" id="topic" aria-label="创意" maxlength="${['image', 'clip'].includes(mode) ? 3000 : 200}" required placeholder="${prompts[mode]}">${h(topic)}</textarea>
+  ${mode === 'puff' && opsSeed ? '<div class="chip">' + h(opsSeed.label) + action('unseed', '移除参考', 'quiet small') + '</div>' : ''}
+ <div class="flex">${action('sample', '＋ 试用示例', 'quiet example')}</div>
+ <div class="params">${Object.entries(opts)
+   .map(
+     ([key, values]) =>
+       `<label class="field">${keys[key]}<select data-key="${key}">${values.map((v) => `<option ${v === p[key] ? 'selected' : ''} value="${v}">${fmt(key, v)}</option>`).join('')}</select></label>`,
+   )
+   .join('')}
+ ${
+   mode !== 'cards'
+     ? `<label class="field frame">${p.source === '帧' ? '首帧' : '参考图'}<select id="frame"><option value="">${mode === 'puff' ? '泡芙定妆照' : '不添加'}</option>${mode !== 'puff' ? '<option value="puff" ' + (frame === 'puff' ? 'selected' : '') + '>泡芙定妆照</option>' : ''}${frameOpt}${upload ? '<option selected value="upload">本机图片</option>' : ''}</select></label>
+ <label class="btn small upload">上传图片<input type="file" accept="image/png,image/jpeg,image/webp" id="upload"></label>
+ ${mode === 'puff' ? '<label class="field frame">声音<select id="voice"><option value="sync">Flow 同期声</option><option value="dub" ' + (voice === 'dub' ? 'selected' : '') + '>固定声线配音</option></select></label>' : ''}`
+     : '<small>自动撰写分镜 · 30 秒竖屏 · 中文配音和字幕</small>'
+ }</div>
+ <div class="bottom"><small>${mode === 'image' ? (limit ? '本轮额度不足' : '今日已用 ' + q.today + ' 张 · 每日免费 ' + (q.limit ?? '—') + ' 张') : mode === 'clip' ? '分镜 0 点 · 确认制作后最多 '+price(p)+' 点' : mode === 'puff' ? '中英各 1 条 · ' + (voice === 'dub' ? '另计配音 · ' : '') + '预计 ' + (voice === 'dub' ? 1 : 2) * price(p) + ' 点' : '先审稿，再合成'}</small>
+ <button class="primary" ${limit ? 'disabled' : ''}>${mode === 'image' ? '生成 ' + p.count + ' 张图' : '生成分镜脚本 · 0 点'} ↗</button></div></form>
+ <aside class="spotlight"><img src="/sample.jpg" alt="白瓷比熊与绿色场记板"><span class="pill">Flow · 实拍风格</span><div><h2>让画面动起来</h2><small>完成图片后，选择「用作首帧」继续拍。</small></div></aside></div>
+ <section class="panel" id="meter">${meter()}</section><div class="spread section"><h2>最近作品</h2><a class="sub" href="#library">查看全部 →</a></div><div id="recent">${list(3)}</div>`;
+}
+function guide(step=0){
+ const names=['写创意','审分镜','生成前检查','生成视频','审片发布'];
+ return `<nav class="flowline" aria-label="视频创作流程">${names.map((label,i)=>`<span class="${i<step?'past':i===step?'now':''}" ${i===step?'aria-current="step"':''}><b>${i<step?'✓':i+1}</b>${label}</span>`).join('')}</nav>`;
+}
+function shotFields(plan,shots){
+ return shots.map((s,k)=>{
+ const name=String(k+1).padStart(2,'0'),clip=plan.mode==='clip',card=plan.mode==='cards';
+ const timeField=(key,value,label)=>field(label,key+k,value,false,'type="number" step="0.1" min="0.5" max="20" required');
+ return `<section class="shot" data-shot="${k}">
+ <div class="spread"><strong class="accent">镜头 ${name}　<span class="range"></span></strong>
+ <div class="row">${k?action('up','上移','small'):''}${k<shots.length-1?action('down','下移','small'):''}${shots.length>2?action('drop','删除','quiet small'):''}</div></div>
+ <div class="timings">
+ ${timeField('duration',s.duration,plan.puff?'中文秒数':'时长（秒）')}
+ ${plan.puff?timeField('enDuration',s.enDuration??s.duration,'英文秒数')+'<label class="field">说话人<select name="speaker'+k+'"><option>爸爸</option><option '+(s.speaker==='泡芙'?'selected':'')+'>泡芙</option></select></label>':clip?field('说话人（可选）','speaker'+k,s.speaker,false,'maxlength="24"'):''}
+ </div>
+ ${field(card?'画面备注（供编排参考）':'画面与动作','visual'+k,s.visual,true,'maxlength="300" required')}
+ ${card?'':'<div class="fields">'+field('景别与运镜','camera'+k,s.camera,false,'maxlength="80" placeholder="例如，近景缓慢推进"')+field('声音与环境','sound'+k,s.sound,false,'maxlength="100" placeholder="例如，雨声渐弱"')+'</div>'}
+ ${field(clip?'台词（留空表示无对白）':card?'旁白与字幕':'中文台词','zh'+k,s.zh,false,clip?'maxlength="120"':'maxlength="64" required')}
+ ${plan.puff?field('英文台词','en'+k,s.en,false,'maxlength="120" required'):''}
+ </section>`;
+ }).join('');
+}
+function readShots(f){
+ const d=new FormData(f);
+ return Array.from(f.querySelectorAll('[data-shot]'),(_,k)=>{
+ const val=key=>String(d.get(key+k)??'').trim();
+ return {duration:Number(val('duration')),enDuration:Number(val('enDuration')||val('duration')),speaker:val('speaker'),visual:val('visual'),camera:val('camera'),sound:val('sound'),zh:val('zh'),en:val('en')};
+ });
+}
+function track(f){
+ const shots=readShots(f),p=item().plan;
+ let zh=0,en=0;
+ f.querySelectorAll('.range').forEach((label,k)=>{
+ const a=zh,b=en;
+ zh+=shots[k].duration;en+=shots[k].enDuration;
+ label.textContent=a.toFixed(1)+'–'+zh.toFixed(1)+'s'+(p.puff?' · 英 '+b.toFixed(1)+'–'+en.toFixed(1)+'s':'');
+ });
+ const meter=f.querySelector('#timing');
+ meter.textContent=shots.length+' 镜 · '+zh.toFixed(1)+' / '+p.seconds+' 秒'+(p.puff?' · 英文 '+en.toFixed(1)+' / '+p.seconds+' 秒':'');
+ const invalid=Math.abs(zh-p.seconds)>.001||p.puff&&Math.abs(en-p.seconds)>.001;
+ meter.className=invalid?'warn':'accent';
+ if(invalid)meter.textContent+=' · 请调整时长';
+}
+function modifyShots(b,a){
+ const f=b.closest('form'),p=item().plan,shots=readShots(f);
+ const k=Number(b.closest('[data-shot]')?.dataset.shot);
+ if(a==='up'||a==='down'){
+ const n=k+(a==='up'?-1:1);
+ [shots[k],shots[n]]=[shots[n],shots[k]];
+ }else if(a==='drop'){
+ if(shots.length<=2||!confirm('移除这一个镜头？'))return;
+ shots.splice(k,1);
+ }else if(a==='add'){
+ if(shots.length>=Math.min(16,p.seconds*2))return toast('镜头数已达此时长上限');
+ shots.push({duration:1,enDuration:1,speaker:p.puff?'泡芙':''});
+ }
+ if(['drop','add','average'].includes(a)){
+ let cursor=0;
+ shots.forEach((s,i)=>{
+ const end=Math.round(p.seconds*10*(i+1)/shots.length);
+ s.duration=s.enDuration=(end-cursor)/10;cursor=end;
+ });
+ }
+ f.querySelector('#shots').innerHTML=shotFields(p,shots);
+ track(f);
+ if(a==='add')f.querySelector('#shots .shot:last-child textarea').focus();
+}
+function editor(i) {
+ const p=i.plan;
+ return `<form class="panel stack" data-op="inspect">
+ <h2>分镜脚本</h2>
+ <p class="hint">${p.puff?(p.mode==='dub'?'先做一条底片，再配中英文声音。':'中英文各生成一条，爸爸开场，泡芙两版都要说话。'):i.kind==='cards'?'按旁白合成竖屏字卡，配音较长时会延长镜头。':'每条视频使用整份脚本。修改和保存不消耗 Flow 积分。'}</p>
+ ${field('标题','title',p.title,false,'required maxlength="'+(i.kind==='clip'?30:50)+'"')}
+ <details><summary>发布文案${p.puff?'与英文标题':''}</summary><div class="stack">${field('发布文案','copy',p.copy,true)}${p.puff?field('英文标题','titleEn',p.titleEn)+field('英文文案','copyEn',p.copyEn,true):''}</div></details>
+ <div class="spread timingbar"><strong id="timing"></strong>${action('average','均分时长','small')}</div>
+ <div id="shots">${shotFields(p,p.shots)}</div>
+ <div class="spread">${action('add','＋ 增加镜头')}<small>增删后自动均分时长</small></div>
+ <div class="spread divider"><button type="submit" value="saveStory">保存草稿</button><button type="submit" value="inspect" class="primary">下一步 · 生成前检查 →</button></div>
+ </form>`;
+}
+function checkStory(i){
+ const {plan:p,review:r}=i,card=i.kind==='cards',test=data.items.find(x=>x.id===i.testId);
+ const waiting=test?.pending;
+ const current=i.hasFrame?'已上传或选用的图片':p.puff||i.character?'泡芙定妆照':'仅用文字描述';
+ const blocked=r.credits>0&&data.balance&&!data.balanceDirty&&data.balance.credits<r.credits;
+ return `<form class="panel stack" data-op="make">
+ <div class="spread"><h2>生成前检查</h2>${action('editStory','返回修改')}</div>
+ <div class="bill"><div class="spread"><strong>${card?'合成一条口播视频':'共生成 '+r.count+' 条视频'}</strong><strong class="accent">最多 ${r.credits} 点</strong></div>
+ <small>${card?'本机配音与字幕，不消耗 Flow 积分。':h(line(i.params))+(p.puff?(p.mode==='dub'?' · 另计中英文配音用量':' · 中英文各 1 条'):'')+' · '+(data.balance?'上次余额 '+data.balance.credits+' 点':'余额待同步')}</small></div>
+ ${blocked?'<p class="warn">当前余额不足，暂不能提交。</p>':''}
+ ${r.warnings.map(x=>'<div class="warn">'+h(x)+'</div>').join('')}
+ ${card?'':`<h3>${i.params.source==='素材'?'参考素材':'首帧'} · ${current}</h3>
+ ${i.hasFrame?'<img class="framecheck" src="/preview/'+i.id+'/image/view.webp" alt="已选画面">':''}
+ ${test?.completed?`<img class="framecheck" src="/preview/${test.id}/result0/view.webp" alt="试生成画面">
+ <label class="field">本次使用<select required name="frameChoice"><option value="">请选择画面</option><option value="test">使用这张试图</option><option value="original">仍用原设置 · ${current}</option></select></label>`:
+ waiting?'<p class="running">正在试图，完成后可选择是否采用</p>':
+ `<input type="hidden" name="frameChoice" value="original">${test?'<a class="warn" href="#'+test.id+'">查看试图任务</a>':''}
+ ${!test||test.state==='failed'&&!test.recoverable?action('testFrame','先试一张画面 · 0 点'):''}
+ <small>可选。用首镜构图试一张 1K 图片，占用 1 张免费额度。画面可作为${i.params.source==='素材'?'参考素材':'首帧'}，视频效果仍由模型生成。</small>`}
+ ` }
+ <section class="stack divider"><h3>镜头顺序 · ${p.seconds} 秒</h3>${p.shots.map((s,k)=>`<div><strong class="accent">${k+1} · ${s.duration} 秒${s.en&&s.enDuration!==s.duration?' / 英 '+s.enDuration+' 秒':''}</strong>　${h(s.camera)}<p>${h(s.visual)}</p><p class="hint">${h([s.sound,s.speaker,s.zh,s.en].filter(Boolean).join(' · '))}</p></div>`).join('')}</section>
+ ${r.prompts.map((v,k)=>'<details class="divider"><summary>核对'+(r.prompts.length===2?k?'英文':'中文':'')+' Flow 提示词</summary><pre>'+h(v)+'</pre></details>').join('')}
+ ${check('checkStory','已核对画面、台词、时长和用量')}
+ <button class="primary" ${waiting||blocked?'disabled':''}>${card?'确认合成口播':'确认生成 '+r.count+' 条视频 · 最多 '+r.credits+' 点'}</button>
+ <small>确认后才开始制作。参数或点数超出预期时会停止，完成后还需审片和确认发布。</small></form>`;
+}
+function publication(i) {
+  const targets = data.groups
+    .flatMap((g) =>
+      ['dy', 'yt']
+        .filter((k) => g[k] && !i.posts.some((t) => t.platform === k && t.account === g[k]))
+        .map(
+          (k) =>
+            `<option value="${g.id}:${k}">${h(g.label)} · ${k === 'dy' ? '抖音' : 'YouTube'} · ${h(g[k])}${k === 'yt' && i.plan.puff ? '（英文）' : ''}</option>`,
+        ),
+    )
+    .join('');
+  return `<div class="panel stack"><h2>发布作品</h2>
+ ${i.posts.map((t) => `<div class="chip">${h(t.account)} · ${h(t.receipt ? '回执 ' + t.receipt : t.step)}</div>`).join('')}
+ ${
+   targets
+     ? `<form data-op="publish" class="stack"><label class="field">发布账号<select name="target" required><option value="">请选择账号</option>${targets}</select></label>
+ <div id="preview"></div><small>将公开发布并声明 AI 生成。</small><button class="primary">核对并发布</button></form>`
+     : '<small>暂无其他可用账号。</small>'
+ }</div>`;
+}
+function review(i) {
+  const langs = i.plan?.puff ? ['zh', 'en'] : ['zh'];
+  const clip = i.kind === 'clip';
+  const players = clip ? i.outputs.map((_, n) => 'result' + n) : langs;
+  return `<form class="stack panel" data-op="approve"><h2>${i.state === 'approved' ? '已确认成片' : '审片'}</h2>
+ ${players
+   .map(
+     (
+       v,
+       k,
+     ) => `<video playsinline preload="metadata" controls src="/media/${i.id}/${v}"></video><div class="spread"><a class="btn small" href="/media/${i.id}/${v}" download>下载${clip ? '视频 ' + (k + 1) : k ? '英文版' : '中文版'}</a>
+ ${i.state === 'approved' ? (clip && i.pick === k ? '已选' : '') : clip ? `<label class="row"><input type="radio" name="pick" value="${k}" ${k ? '' : 'checked'}>选这一条</label>` : check('heard', (k ? '英文' : '中文') + '已回听，声音、口型与字幕无误', v)}</div>`,
+   )
+   .join('')}
+ ${i.state === 'approved' ? '' : (clip ? field('标题', 'title', i.plan?.title||'', false, 'maxlength="30" required') + field('发布文案', 'copy', i.plan?.copy||'', true, 'required') + check('heard', '已检查画面和声音', 'zh') : '') + '<button class="primary">确认成片，选择发布账号</button>'}</form>`;
+}
+function detail(i) {
+  const image = i.kind === 'image';
+  const media =
+    image && i.completed
+      ? i.outputs
+          .map(
+            (o, k) =>
+              `<div class="panel stack"><img class="cover" ${placeholder(i, k)} width="${o.width}" height="${o.height}" decoding="async" loading="${k ? 'lazy' : 'eager'}" fetchpriority="${k ? 'low' : 'high'}" src="/preview/${i.id}/result${k}/view.webp" data-original="/media/${i.id}/result${k}"  alt="生成图片 ${k + 1}"><div class="spread"><a class="btn" href="/media/${i.id}/result${k}" download>下载原图 · ${o.width} × ${o.height}</a>${action('reuse', '用作首帧', 'primary', 'data-index="' + k + '"')}</div></div>`,
+          )
+          .join('')
+      : '';
+  return `<a class="sub" href="#library">← 作品库</a>${i.parent?'<a class="btn small" href="#'+i.parent+'">返回分镜</a>':''}${image?'':guide(i.completed?4:i.state==='draft'?i.review?2:1:3)}<section class="stage"><div class="stack">
+ <h1>${h(i.title)}</h1>
+ ${i.recoverable && !i.pending ? '<form class="panel stack" data-op="restore"><p>已生成，下载尚未完成。可从原项目取回，不会重复扣费。</p><button class="primary">取回原文件</button></form>' : i.error ? '<p class="warn">' + h(i.error) + '</p>' : ''}
+ ${i.pending ? '<div class="panel stack"><div class="running">' + h(i.status) + '</div><small>可离开页面，稍后在作品库查看进度。</small></div>' : i.state === 'draft' ? i.review?checkStory(i):editor(i) : image ? media : i.completed ? review(i) : ''}</div>
+ <aside class="stack side"><section class="stack panel"><h2>${types[i.kind]} · ${h(i.status)}</h2>
+ <small>${time(i.created)}</small><p>${h(line(i.params))}</p>
+ ${(i.receipts || []).map((r) => `<div class="divider"><div class="accent">Flow 已核对 ${h(r.lang)} · ${r.cost} 点</div><small>${h(line(r.actual))}</small></div>`).join('')}
+ ${i.hasFrame ? '<img class="mini" alt="参考图" src="/preview/' + i.id + '/image/mini.webp">' : ''}
+ ${i.completed && i.kind!=='clip' && i.plan?.shots ? '<a class="btn" href="/media/' + i.id + '/cover" download>下载封面</a>' : ''}
+ ${i.plan?.shots?action('exportStory','下载分镜脚本','small'):''}
+ ${!i.pending ? action('archive', i.archived ? '移回作品库' : '归档作品', 'quiet small') : ''}
+ ${!i.pending ? (i.plan?.shots ? '<form data-op="revise"><button>复制分镜再修改</button></form>' : '') + action('again', '沿用设置新建') : ''}</section>
+ ${i.state === 'approved' && !i.pending ? publication(i) : ''}</aside></section>`;
+}
+function admin() {
+  const groups = (u) =>
+    data.groups.map((g) => check('groups', g.label, g.id, u?.groups.includes(g.id))).join('');
+  return `<h1>账号管理</h1><div class="stage"><section class="stack">
+ <form class="panel stack" data-op="invite"><h2>添加成员</h2>${field('名字', 'name', '', false, 'required')}<div class="flex">${groups()}</div><small>选中可发布的账号组，成员仅能查看自己的作品。登录码只显示一次。</small><button class="primary">生成登录码</button></form>
+ ${data.users
+   .filter((u) => u.id !== 'admin')
+   .map(
+     (u) =>
+       `<form class="panel stack" data-op="grant" data-id="${u.id}"><h2>${h(u.name)}</h2><div class="flex">${groups(u)}${check('disabled', '停用成员', 'yes', u.disabled)}</div><button>保存权限</button></form>`,
+   )
+   .join('')}
+ <form class="panel stack" data-op="record"><h2>补录站外生图</h2><small>仅填写最近 24 小时经核实的 Nano Banana 3 成功张数。工作台出图自动记录，无需重复填写。</small>
+ <div class="fields"><label class="field">分辨率<select name="size"><option>2K</option><option>1K</option></select></label>
+ ${field('张数', 'count', '1', false, 'type="number" min="1" max="600" required')}</div>
+ ${field('出图时间（北京时间）', 'at', '', false, 'type="datetime-local" required')}<button>补录用量</button></form>
+ <section class="panel stack"><h2>任务记录</h2>${data.tasks.map((t) => '<small>' + h(data.users.find((u) => u.id === t.actor)?.name) + ' · ' + h(t.action) + ' · ' + h(t.step) + '</small>').join('')}</section></section>
+ <aside class="stack">${data.groups
+   .map(
+     (
+       g,
+     ) => `<form class="panel stack" data-op="group" data-id="${g.id}"><h2>${h(g.label)} · ${g.profile ? '发布账号' : '待绑定'}</h2>
+ ${Object.entries({
+   label: '分组名称',
+   profile: '浏览器资料名称',
+   dy: '抖音昵称',
+   yt: 'YouTube 频道名称',
+   channel: 'YouTube 频道 ID',
+ })
+   .map(([k, v]) => field(v, k, g[k]))
+   .join('')}<button>保存绑定</button></form>`,
+   )
+   .join('')}</aside></div>`;
+}
+function render() {
+  const who = $('#who'),
+    nav = $('#nav');
+  if (!data) {
+    who.textContent = '';
+    nav.textContent = '';
+    modal.close();
+    app.innerHTML = `<section class="login"><img src="/sample.jpg" alt="绿场记板与瓷白小狗"><form class="stack" data-op="login"><span class="eyebrow">VIDEO MAKER　/　创作间</span><h1>从一个想法开始</h1><p class="sub">创作图片和短片，审片后直接发布。</p><label class="field">个人登录码<input type="password" name="code" autocomplete="current-password" placeholder="输入管理员分配的登录码" required></label><button class="primary">进入工作台 →</button></form></section>`;
+    return;
+  }
+  const user = data.me,
+    owner = user.id === 'admin',
+    hash = page();
+  who.innerHTML = '<span>' + h(user.name) + '</span>' + action('logout', '退出', 'quiet small');
+  nav.innerHTML = Object.entries({
+    '': '创作台',
+    library: '作品库',
+    ...(user.groups.includes('puff') ? { ops: '泡芙运营' } : {}),
+    ...(owner ? { admin: '账号管理' } : {}),
+  })
+    .map(
+      ([k, v]) =>
+        '<a class="' +
+        (k === (item() ? 'library' : hash) ? 'active' : '') +
+        '" href="#' +
+        k +
+        '">' +
+        v +
+        '</a>',
+    )
+    .join('');
+  if (hash === 'ops' && user.groups.includes('puff')) {
+    app.innerHTML =
+      '<section class="stack"><h1>泡芙运营</h1><div id="ops" class="stack"><p class="running">读取运营记录</p></div></section>';
+    import('./ops.js')
+      .then(({ showOps }) => {
+        if ($('#ops'))
+          return showOps({
+            app,
+            h,
+            api,
+            time,
+            seed: (s) => {
+              opsSeed = s;
+              mode = 'puff';
+              topic = s.idea;
+              frame = upload = '';
+              location.hash = '';
+            },
+          });
+      })
+      .catch(() => toast('请刷新后重试'));
+    return;
+  }
+  app.innerHTML = item()
+    ? detail(item())
+    : hash === 'admin' && owner
+      ? admin()
+      : ['library', 'archive'].includes(hash)
+        ? '<div class="spread"><h1>' +
+          (hash === 'library' ? '作品库' : '已归档') +
+          '</h1><div class="flex">' +
+          (hash === 'library'
+            ? '<a class="sub" href="#archive">已归档</a>'
+            : '<a class="sub" href="#library">作品库</a>') +
+          '<a class="btn primary" href="#">＋ 新建</a></div></div>' +
+          list()
+        : home();
+  if($('#shots'))track($('#shots').closest('form'));
+}
+document.addEventListener('input', (e) => {
+  if(e.target.closest('#shots'))track(e.target.closest('form'));
+  if (e.target.id === 'topic') topic = e.target.value;
+});
+document.addEventListener('change', async (e) => {
+  const el = e.target,
+    k = el.dataset.key;
+  if (k) {
+    settings[mode][k] = ['count', 'seconds'].includes(k) ? Number(el.value) : el.value;
+    render();
+  }
+  if (el.id === 'frame') {
+    frame = el.value;
+    upload = '';
+    render();
+  }
+  if (el.id === 'voice') {
+    voice = el.value;
+    render();
+  }
+  if (el.id === 'upload' && el.files[0]) {
+    try {
+      const img = await createImageBitmap(el.files[0]);
+      const canvas = document.createElement('canvas'),
+        factor = Math.min(1, 2560 / Math.max(img.width, img.height));
+      canvas.width = Math.round(img.width * factor);
+      canvas.height = Math.round(img.height * factor);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      img.close();
+      const bytes = canvas.toDataURL('image/jpeg', 0.93).split(',')[1];
+      if (!bytes || bytes.length > 5500000) throw Error();
+      upload = bytes;
+      frame = 'upload';
+      render();
+      toast('已选择图片，提交创意时上传');
+    } catch {
+      toast('图片无法读取或过大，请换一张图片');
+    }
+  }
+  if (el.name === 'target') {
+    const yt = el.value.endsWith(':yt'),
+      p = item().plan,
+      en = yt && p.puff;
+    $('#preview').innerHTML = el.value
+      ? `<div class="stack"><b>${h(en ? p.titleEn : p.title)}</b><p>${h(en ? p.copyEn : p.copy)}</p>${yt ? '<label class="field">是否专为儿童制作<select name="kids" required><option value="">请选择</option><option value="yes">是</option><option value="no">否</option></select></label>' : ''}</div>`
+      : '';
+  }
+});
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b || submitting) return;
+  const a = b.dataset.act;
+  if(['up','down','add','drop','average'].includes(a))return modifyShots(b,a);
+  if(a==='exportStory'){
+    const i=item(),p=i.plan,f=$('#shots')?.closest('form'),shots=f?readShots(f):p.shots;
+    const title=f?f.elements.title.value:p.title;
+    let t=0;
+    const lines=shots.map((s,k)=>{
+      const start=t;t+=s.duration;
+      return [(k+1)+' · '+start.toFixed(1)+'–'+t.toFixed(1)+' 秒',s.camera,s.visual,s.sound,s.speaker,s.zh,s.en?s.en+' ('+s.enDuration+'s)':''].filter(Boolean).join('\n');
+    });
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(new Blob(['\uFEFF'+[title,line(i.params),...lines].join('\n\n')],{type:'text/plain;charset=utf-8'}));
+    link.download='分镜-'+i.id+'.txt';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),10000);return;
+  }
+  if(a==='editStory'||a==='testFrame'){
+    const i=item();
+    if(a==='testFrame'&&!confirm('试生成 1 张 1K 图片？占用免费张数，不扣视频积分。'))return;
+    submitting=true;b.disabled=true;
+    try{await api('action',{op:a,id:i.id,revision:i.plan.revision,ticket:i.review.ticket,confirm:true});await update(true);window.scrollTo(0,0)}
+    catch(err){toast(err.message)}finally{submitting=false;b.disabled=false}
+    return;
+  }
+  if (Object.hasOwn(types, a)) {
+    mode = a;
+    if (mode === 'cards' || (mode === 'puff' && frame === 'puff')) frame = upload = '';
+    render();
+  }
+  if (a === 'unseed') {
+    opsSeed = null;
+    render();
+  }
+  if (a === 'sample') {
+    topic = examples[mode];
+    $('#topic').value = topic;
+    $('#topic').focus();
+  }
+  if (a === 'reuse' || a === 'again') {
+    upload = '';
+    const i = item();
+    mode = a === 'reuse' ? 'clip' : i.kind;
+    frame = a === 'reuse' ? i.id + ':' + b.dataset.index : '';
+    if (a === 'again') settings[mode] = { ...i.params };
+    else
+      settings.clip = {
+        ...settings.clip,
+        source: '帧',
+        ratio: i.outputs[b.dataset.index].width > i.outputs[b.dataset.index].height ? '16:9' : '9:16',
+      };
+    topic = a === 'again' ? i.plan?.topic || i.title : '';
+    location.hash = '';
+  }
+  if (a === 'archive') {
+    try {
+      const i = item();
+      await api('action', { op: 'archive', id: i.id, archived: !i.archived });
+      location.hash = 'library';
+      await update(true);
+      toast(i.archived ? '已恢复' : '已归档，原文件仍保留');
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+  if (a === 'refresh' || a === 'logout') {
+    b.disabled = true;
+    try {
+      if (a === 'refresh') {
+        await api('action', { op: 'refresh' });
+        await update(true);
+        toast('已同步');
+      } else {
+        await api('logout', {});
+        opsSeed = null;
+        data = null;
+        topic = frame = upload = '';
+        settings = {};
+        mode = 'image';
+        location.hash = '';
+        render();
+      }
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      b.disabled = false;
+    }
+  }
+  if (a === 'close') {
+    modal.close();
+    modal.innerHTML = '';
+  }
+});
+document.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (submitting) return;
+  const f = e.target,
+    op = f.dataset.op,
+    fd = new FormData(f),
+    v = Object.fromEntries(fd),
+    i = item();
+  const b = { op, id: f.dataset.id || i?.id, ...v };
+  if (op === 'create') {
+    const [ref, index] = frame.split(':');
+    Object.assign(b, {
+      op: mode==='image'?'image':'draft',
+      mode,
+      params: settings[mode],
+      notes: mode === 'puff' && opsSeed ? '创作参考，保留原创，避免重复已有情节。' + opsSeed.notes : '',
+      voice,
+      upload,
+      frame: ref !== 'puff' && !upload ? ref : '',
+      index: Number(index || 0),
+      character: ref === 'puff',
+    });
+  }
+  if (op === 'record') {
+    b.at = Date.parse(v.at + ':00+08:00');
+    b.count = Number(v.count);
+    if (!confirm('补录 ' + v.at + ' 出图 ' + b.count + ' 张 ' + b.size + '？')) return;
+  }
+  if (op === 'grant' || op === 'invite') {
+    b.groups = fd.getAll('groups');
+    b.disabled = v.disabled === 'yes';
+  }
+  if(op==='inspect'){
+    b.op=e.submitter?.value==='saveStory'?'saveStory':'inspect';
+    b.changes={title:v.title,copy:v.copy,titleEn:v.titleEn,copyEn:v.copyEn,shots:readShots(f)};
+    b.revision=i.plan.revision;
+  }
+  if(op==='make'){
+    if(!v.checkStory)return toast('请先核对画面、台词、时长和用量');
+    const r=i.review;
+    b.revision=i.plan.revision;b.credits=r.credits;b.ticket=r.ticket;b.confirm=true;
+    if(r.credits&&!confirm('确认向 Flow 提交 '+r.count+' 条视频？最多消耗 '+r.credits+' 点。'+(i.plan.mode==='dub'?'另计配音用量。':'')))return;
+  }
+  if (op === 'approve') {
+    b.heard = fd.getAll('heard');
+    b.pick = Number(v.pick);
+    b.confirm = true;
+  }
+  if (op === 'publish') {
+    [b.group, b.platform] = v.target.split(':');
+    b.name = data.groups.find((g) => g.id === b.group)[b.platform];
+    b.kids = v.kids === 'yes';
+    if (!confirm('确认公开发布到 ' + (b.platform === 'yt' ? 'YouTube' : '抖音') + '「' + b.name + '」？'))
+      return;
+    b.confirm = true;
+  }
+  submitting = true;
+  const button = e.submitter||f.querySelector('button:not([type=button])'),
+    caption = button.textContent;
+  button.disabled = true;
+  button.textContent = b.op === 'draft' ? '正在创作分镜…' : '处理中…';
+  try {
+    const r = await api(op === 'login' ? 'login' : 'action', b);
+    if(b.op==='saveStory')toast('草稿已保存到作品库');
+    if(['inspect','make'].includes(b.op))window.scrollTo(0,0);
+    if (r.id) {
+      opsSeed = null;
+      topic = frame = upload = '';
+      location.hash = r.id;
+    }
+    if (op === 'login' && !page()) location.hash = '';
+    await update(true);
+    if (r.code) {
+      modal.innerHTML =
+        '<div class="stack"><h2>成员登录码</h2><p>请私下保存并转交本人。关闭后无法再次查看。</p><input aria-label="登录码" readonly value="' +
+        h(r.code) +
+        '">' +
+        action('close', '已保存', 'primary') +
+        '</div>';
+      modal.showModal();
+    } else if (['group', 'grant', 'record'].includes(op)) toast('已保存');
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    submitting = false;
+    button.disabled = false;
+    button.textContent = caption;
+  }
+});
+window.addEventListener('hashchange', () => {
+  window.scrollTo(0, 0);
+  render();
+});
+app.addEventListener(
+  'error',
+  (event) => {
+    const img = event.target;
+    if (img.dataset?.original) {
+      const original = img.dataset.original;
+      delete img.dataset.original;
+      img.src = original;
+    }
+  },
+  true,
+);
+const initial = $('#initial');
+if (initial) {
+  data = JSON.parse(initial.textContent);
+  initial.remove();
+  lastUpdate = Date.now();
+  render();
+} else await update(true);
+setInterval(() => {
+  if (
+    data &&
+    !document.hidden &&
+    !submitting &&
+    !modal.open &&
+    (item()?.pending || item()?.error || (item()?.review && item()?.testId && data.items.find(x=>x.id===item().testId)?.pending) || !page() || page() === 'library') &&
+    (data.items.some((i) => i.pending) || Date.now() - lastUpdate > 55000)
+  )
+    update();
+}, 5000);

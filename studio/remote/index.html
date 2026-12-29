@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="modulepreload" href="/parameters.js">
+    <link rel="modulepreload" href="/front.js">
+    <title>创作间 · Video Maker</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23c3f77b'/%3E%3Cpath d='M11 7V25L25 16Z'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/ui.css" />
+    <link rel="stylesheet" href="/front.css" />
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a href="#" class="brand"
+          ><svg viewBox="0 0 38 34" width="37" fill="#c3f77b">
+            <path d="M3 5q0-4 4-3l23 12q5 3 0 6L7 32q-4 1-4-3z" />
+            <path d="M11 9v16l14-8z" fill="#111315" />
+            <path d="M16 2h7l13 7-3 4z" /></svg
+          >Video Maker</a
+        >
+        <div class="tabs" id="nav"></div>
+        <div id="who"></div>
+      </nav>
+    </header>
+    <main id="app"></main>
+    <dialog id="modal"></dialog>
+    <div id="notice" hidden role="status"></div>
+    <!--initial-->
+    <script type="module" src="/front.js"></script>
+  </body>
+</html>

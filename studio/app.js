@@ -561,7 +561,7 @@ function paintTask(task, force = false) {
     el('p', { class: 'hint' }, '交审、P0过、改点中归运营。改点中可以回到制作，或再交审。泡芙选题建议先给运营过一眼，再进制作。'),
     el('label', { class: 'field' }, '拷发（只由用户更新）', handSel),
     el('div', { class: 'field' }, el('span', { class: 'lbl' }, '各平台发布态'), el('div', { class: 'pub' }, ...pubs)),
-    el('p', { class: 'hint' }, '视频号 / 抖音 / X / 小红书都是草稿、文案已交、已发、待复盘。没有人代发，也不会去登录平台。'),
+    el('p', { class: 'hint' }, '视频号 / 抖音 / YouTube / X / 小红书都是草稿、文案已交、已发、待复盘。没有人代发，也不会去登录平台。'),
     el('label', { class: 'field' }, '任务备注', notes));
   host.replaceChildren(form, gateBlock(p, task));
   const hint = q => host.querySelector(q);
@@ -581,6 +581,7 @@ function paintTask(task, force = false) {
 }
 // 双审闸按钮：只改审批态（POST /api/gate），不渲染、不发帖；须本人点击。
 function gateBlock(p, task) {
+  if (p.creator) return el('a', { href: '/#project/' + p.path }, '返回创作台审片与交付');
   const g = task.gate || {};
   const box = el('div', { class: 'field gate-box' },
     el('span', { class: 'lbl' }, '双审闸'),
@@ -744,5 +745,5 @@ await loadProjects();
 const want = decodeURIComponent(location.hash.slice(1));
 const first = S.projects.find(p => p.path === want) || S.projects.find(p => p.kind === 'film') || S.projects[0];
 if (first) select(first.path).catch(err => status(err.message || String(err), true));
-setView('board');
+setView(want ? 'preview' : 'board');
 fit();

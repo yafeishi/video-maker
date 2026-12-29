@@ -1,0 +1,449 @@
+// ego-browser nodejs. 'job' is supplied as base64 data by ego.mjs.
+// Never execute model-generated JavaScript, shell, or arbitrary navigation.
+const signal = (data) => console.log('STUDIO_EVENT ' + JSON.stringify(data));
+const stage = (progress) => signal({ progress });
+let task,
+  page,
+  last = '连接浏览器',
+  submitted = false;
+function check(value, text) {
+  if (!value) throw new Error('studio:' + text);
+}
+const snap = () => page.snapshot({ scope: 'full_page' });
+const click = async (selector) => {
+  await snap();
+  await page.click(selector, { timeout: 6500 });
+};
+const wait = (condition, arg, timeout = 20000) => page.waitForFunction(condition, arg, { timeout });
+async function radio(name) {
+  last = '检查 ' + name;
+  await snap();
+  const state = await page.evaluate(
+    (n) =>
+      [...document.querySelectorAll('[role=radio]')]
+        .find((el) => el.innerText.split('\n').includes(n))
+        ?.getAttribute('aria-checked'),
+    name,
+  );
+  check(state, '未找到设置 ' + name);
+  if (state !== 'true') await page.click('[role=radio]:has-text("' + name + '")');
+}
+async function attach(video) {
+  last = '绑定参考图';
+  await click(video ? 'loc=role:button[name="开始"]' : 'button[aria-label="在提示框中添加素材"]');
+  await page.waitForSelector('button:has-text("上传媒体")');
+  const chooser = page.waitForFileChooser({ timeout: 9000 });
+  await click('button:has-text("上传媒体")');
+  await (await chooser).setFiles(job.input);
+  const file = job.input.split('/').pop();
+  await wait(
+    (name) =>
+      [...document.querySelectorAll('[role=option]')].some(
+        (x) =>
+          x.innerText.includes(name) &&
+          !x.querySelector('[role=progressbar],mat-spinner') &&
+          !x.getAttribute('aria-label')?.includes('正在上传'),
+      ),
+    file,
+    90000,
+  );
+  await click('[role=option]:has-text("' + file + '")');
+  if (
+    await page.evaluate(() =>
+      [...document.querySelectorAll('button')].some(
+        (b) => b.innerText.trim() === '添加到提示' && b.getBoundingClientRect().height,
+      ),
+    )
+  )
+    await click('loc=role:button[name="添加到提示"]');
+  await page.waitForSelector('button[aria-label="清除提示"]');
+}
+async function downloadOriginals(tile, ids) {
+  last = '取回原文件';
+  stage(last);
+  const video = tile === 'flow-video-tile';
+  for (const [k, id] of ids.entries()) {
+    check(/^[a-zA-Z0-9_-]+$/.test(id), '原文件编号无效');
+    const selector = video
+      ? tile + '[data-studio-video="' + id + '"]'
+      : tile + ' img[data-media-id="' + id + '"]';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        // The grid reorders itself when uploads and generations finish.
+        // Mark this exact tile's button before hover can replace a video thumbnail.
+        if (video) {
+          // Video thumbnails have no data-media-id. Only a fresh, dedicated batch is eligible.
+          await wait((n) => document.querySelectorAll('flow-video-tile').length === n, ids.length, 20000);
+          await page.evaluate(() =>
+            document
+              .querySelectorAll('flow-video-tile')
+              .forEach((el, k) => el.setAttribute('data-studio-video', String(k))),
+          );
+        }
+        await page.waitForSelector(selector, { timeout: 15000 });
+        const marked = await page.evaluate((sel) => {
+          document.querySelector('[data-studio-target]')?.removeAttribute('data-studio-target');
+          const parent = document.querySelector(sel)?.closest('flow-tile-container');
+          const button = parent?.querySelector('button[aria-label="更多选项"]');
+          if (!button) return false;
+          button.setAttribute('data-studio-target', '1');
+          return true;
+        }, selector);
+        check(marked, '未找到原文件');
+        await page.hover(selector);
+        await click('[data-studio-target]');
+        await snap();
+        await page.hover('[role=menuitem]:has-text("下载")');
+        const item = '[role=menuitem]:has-text("' + (video ? '原始尺寸' : '原始大小') + '")';
+        await page.waitForSelector(item, { timeout: 10000 });
+        await snap();
+        const pending = page.waitForEvent('download', { timeout: 60000 });
+        await page.click(item);
+        await (await pending).saveAs(job.output + (k ? '.' + k : ''));
+        break;
+      } catch (e) {
+        if (attempt) throw e;
+        // Retry only the read-only download in this project. Never re-submit.
+        await snap();
+        await page.reload();
+      }
+    }
+  }
+}
+
+async function flow() {
+  if (job.restore) {
+    const { project, ids, actual, cost } = job.restore;
+    check(/^[0-9a-f-]{36}$/.test(project) && ids.length === actual.count, '缺少原文件编号');
+    submitted = true;
+    await page.goto('https://flow.google.com/project/' + project);
+    await downloadOriginals(job.type === 'video' ? 'flow-video-tile' : 'flow-image-tile', ids);
+    return { cost, actual };
+  }
+  last = '检查创作账号';
+  await page.goto('https://flow.google.com/');
+  await page.waitForSelector('button:has-text("新建项目")', { timeout: 20000 });
+  if (job.type === 'quota') {
+    last = '读取项目入口';
+    await wait(() => document.querySelector('a[href*="/project/"]'));
+    await click('a[href*="/project/"] >> nth=0');
+    last = '读取点数面板';
+    await page.waitForSelector('button[aria-label="设置触发器"]');
+    await click('loc=role:button[name="账号详情"]');
+    await wait(() => /个 Google Flow 点数/.test(document.body.innerText));
+    const text = await page.evaluate(() => document.body.innerText);
+    const plan = text.match(/(?:^|\n)(PRO|PLUS|ULTRA)(?:\n|$)/i)?.[1]?.toUpperCase();
+    const credits = Number(text.match(/([\d,]+) 个 Google Flow 点数/)?.[1].replaceAll(',', ''));
+    const reset = text.match(/重置时间：([^\n]+)/)?.[1];
+    check(plan && Number.isFinite(credits), '无法读取额度');
+    return { plan, credits, reset };
+  }
+  if (job.inspectOnly) return {};
+  stage('准备画面');
+  await click('button:has-text("新建项目")');
+  await page.waitForSelector('button[aria-label="设置触发器"]', { timeout: 25000 });
+  check(/^https:\/\/flow\.google\.com\/project\//.test(await page.url()), '创作空间打开失败');
+  const video = job.type === 'video',
+    opts = job.params;
+  last = '检查生成设置';
+  const settings = 'button[aria-label="设置触发器"]';
+  const model = 'button[aria-label="选择模型系列"]';
+  await click(settings);
+  await radio(video ? '视频' : '图片');
+  if (!video) {
+    if (
+      !(await page.evaluate(
+        (r) => document.querySelector('button[aria-label^="宽高比"]')?.innerText.split('\n').includes(r),
+        opts.ratio,
+      ))
+    ) {
+      await click('button[aria-label^="宽高比"]');
+      await click('[role=menuitemradio]:has-text("' + opts.ratio + '")');
+    }
+  }
+  if (
+    !(await page.evaluate(({ model, want }) => document.querySelector(model)?.innerText.includes(want), {
+      model,
+      want: opts.model,
+    }))
+  ) {
+    await click(model);
+    await click('[role=menuitem]:has-text("' + opts.model + '")');
+  }
+  if (video) {
+    await radio(opts.source);
+    await radio(opts.ratio);
+    if (opts.model.startsWith('Omni')) {
+      await radio(opts.size);
+      last = '设置时长';
+      await wait(() => !!document.querySelector('input[aria-label="时长"]'), null, 5000);
+      await page.evaluate((n) => {
+        const el = document.querySelector('input[aria-label="时长"]');
+        el.value = String(n);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }, opts.seconds - 3);
+    }
+  } else {
+    if (opts.size) await radio(opts.size);
+    if (opts.thinking) await radio(opts.thinking);
+  }
+  await radio('x' + opts.count);
+  await page.keyboard.press('Escape');
+  if (job.input) await attach(video && opts.source === '帧');
+  last = '检查提示';
+  await click('[contenteditable="true"][aria-label="您希望创作什么？"]');
+  await page.keyboard.insertText(job.prompt);
+  // Re-open after attachment and prompt edits: Flow may have switched model or aspect.
+  await click(settings);
+  const confirm = await snap();
+  const actual = await page.evaluate((video) => {
+    const values = [...document.querySelectorAll('[role=radio][aria-checked=true]')].flatMap((x) =>
+      x.innerText.split('\n'),
+    );
+    const trigger = document.querySelector('button[aria-label="设置触发器"]').innerText;
+    const find = (re) => values.find((x) => re.test(x));
+    const model = document
+      .querySelector('button[aria-label="选择模型系列"]')
+      ?.innerText.split('\n')[0]
+      .replace('🍌', '')
+      .trim();
+    const ratio = video
+      ? find(/^\d+:\d+$/)
+      : document.querySelector('button[aria-label^="宽高比"]')?.getAttribute('aria-label').split('：')[1];
+    const result = {
+      model,
+      ratio,
+      count: Number(find(/^x\d$/)?.slice(1)),
+      size: video ? trigger.match(/(\d+p)/)?.[1] : find(/^[12]K$/),
+    };
+    if (video) {
+      result.source = find(/^(素材|帧)$/);
+      result.seconds = Number(trigger.match(/(\d+) 秒/)?.[1]);
+    } else result.thinking = find(/^(高|中|低)$/);
+    return result;
+  }, video);
+  for (const [k, v] of Object.entries(opts)) check(actual[k] === v, 'Flow 选项未生效 ' + k + '，已停止提交');
+  const cost = Number(confirm.match(/生成将消耗[\s\S]{0,420}?([0-9]+) 个点数/)?.[1]);
+  check(Number.isFinite(cost) && cost <= job.limit, '点数与预计不一致，请管理员核对');
+  await page.keyboard.press('Escape');
+  check((await snap()).includes('spark_off'), '请关闭 Flow 智能体');
+  if (job.input)
+    check(
+      await page.evaluate(() => !!document.querySelector('button[aria-label="清除提示"]')),
+      '参考图未绑定',
+    );
+  check(
+    await page.evaluate(
+      (v) =>
+        document
+          .querySelector('[contenteditable=true]')
+          ?.innerText.replace(/\s/g, '')
+          .includes(v.replace(/\s/g, '')),
+      job.prompt,
+    ),
+    '提示未完整写入',
+  );
+
+  const tile = video ? 'flow-video-tile' : 'flow-image-tile';
+  if (!video && job.input)
+    await wait(() => !!document.querySelector('flow-image-tile img[data-media-id]'), undefined, 20000);
+  if (job.prepareOnly) return { cost, actual };
+  const previous = await page.evaluate(
+    (sel) => [...document.querySelectorAll(sel + ' img[data-media-id]')].map((img) => img.dataset.mediaId),
+    tile,
+  );
+  const project = new URL(await page.url()).pathname.split('/')[2];
+  stage(video ? '正在制作视频' : '正在绘制图片');
+  last = '等待生成完成';
+  await click('button[aria-label="开始生成"]');
+  submitted = true;
+  let ids;
+  if (video) {
+    await wait(
+      (count) =>
+        document.body.innerText.includes('生成失败') ||
+        [...document.querySelectorAll('flow-video-tile')].filter(
+          (el) => el.querySelector('img')?.naturalWidth || el.querySelector('video')?.readyState >= 1,
+        ).length >= count,
+      opts.count,
+      600000,
+    );
+    check(
+      await page.evaluate((n) => document.querySelectorAll('flow-video-tile').length === n, opts.count),
+      '视频数量不符',
+    );
+    ids = Array.from({ length: opts.count }, (_, i) => String(i));
+  } else {
+    await wait(
+      ({ tile, previous, count }) =>
+        document.body.innerText.includes('生成失败') ||
+        [...document.querySelectorAll(tile + ' img[data-media-id]')].filter(
+          (im) => im.complete && im.naturalWidth > 0 && !previous.includes(im.dataset.mediaId),
+        ).length >= count,
+      { tile, previous, count: opts.count },
+      600000,
+    );
+    ids = await page.evaluate(
+      ({ tile, previous }) => [
+        ...new Set(
+          [...document.querySelectorAll(tile + ' img[data-media-id]')]
+            .filter((im) => im.complete && im.naturalWidth && !previous.includes(im.dataset.mediaId))
+            .map((im) => im.dataset.mediaId),
+        ),
+      ],
+      { tile, previous },
+    );
+  }
+  const failed = await page.evaluate(() => document.body.innerText.includes('生成失败'));
+  if (ids.length && (!video || !failed)) signal({ generated: ids.length, actual, cost, project, ids });
+  check(!failed, '画面生成未成功');
+  check(ids.length === opts.count, '实际数量与要求不符');
+  await downloadOriginals(tile, ids);
+  return { cost, actual };
+}
+async function enter(selector, text) {
+  await click(selector);
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText(text);
+}
+async function douyin() {
+  last = '核验抖音账号';
+  await page.goto('https://creator.douyin.com/creator-micro/home');
+  await wait(
+    (name) => [...document.querySelectorAll('div[class*=name]')].some((e) => e.innerText.trim() === name),
+    job.account.name,
+    14000,
+  );
+  await page.goto('https://creator.douyin.com/creator-micro/content/upload');
+  const upload = 'input[type=file][accept*="video"]';
+  await wait((s) => document.querySelector(s), upload);
+  if (job.inspectOnly) return {};
+  last = '上传抖音成片';
+  await snap();
+  await page.setInputFiles(upload, [job.input]);
+  await page.waitForSelector('input[placeholder*="标题"]', { timeout: 90000 });
+  await page.fill('input[placeholder*="标题"]', job.title);
+  await enter('[contenteditable=true] >> nth=0', job.copy);
+  last = '核验抖音发布选项';
+  // Fail closed if the AI declaration is missing or the interface changes.
+  const ai = 'text=作者声明';
+  await click(ai);
+  await click('text=内容由AI生成');
+  if ((await snap()).includes('text "确定"')) await click('text="确定"');
+  await wait(
+    () =>
+      document.body.innerText.includes('内容由AI生成') &&
+      [...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '发布' && !b.disabled),
+    undefined,
+    150000,
+  );
+  check(
+    await page.evaluate(
+      ({ title, copy }) =>
+        document.querySelector('input[placeholder*="标题"]')?.value === title &&
+        document.body.innerText.includes(copy.slice(0, 10)),
+      job,
+    ),
+    '标题或文案不匹配',
+  );
+  last = '核对发布回执';
+  submitted = true;
+  await click('button:text-is("发布")');
+  await wait(
+    () => location.pathname.includes('/content/manage') || document.body.innerText.includes('发布成功'),
+    undefined,
+    90000,
+  );
+  await page.goto('https://creator.douyin.com/creator-micro/content/manage');
+  await wait((t) => document.body.innerText.includes(t), job.title, 25000);
+  const id = await page.evaluate(
+    (t) =>
+      [...document.links]
+        .find((a) => a.innerText.includes(t) && /\/video\/\d+/.test(a.href))
+        ?.href.match(/\/video\/(\d+)/)?.[1],
+    job.title,
+  );
+  return { receipt: id || '', submitted: true };
+}
+async function youtube() {
+  last = '核验 YouTube 频道';
+  const url = 'https://studio.youtube.com/channel/' + job.account.channel;
+  await page.goto(url);
+  await wait(
+    (name) => document.querySelector('#entity-name')?.innerText.trim() === name,
+    job.account.name,
+    18000,
+  );
+  check((await page.url()).startsWith(url), '频道 ID 不匹配');
+  await click('loc=role:button[name="上传视频"]');
+  await wait(() => document.querySelector('input[type=file]'));
+  if (job.inspectOnly) return {};
+  last = '上传英文成片';
+  await snap();
+  await page.setInputFiles('input[type=file]', [job.input]);
+  const title = 'ytcp-social-suggestions-textbox #textbox';
+  await page.waitForSelector(title + ' >> nth=0', { timeout: 60000 });
+  await enter(title + ' >> nth=0', job.title);
+  await enter(title + ' >> nth=1', job.copy);
+  check(typeof job.kids === 'boolean', '请指定受众');
+  await click('tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_' + (job.kids ? 'MFK' : 'NOT_MFK') + '"]');
+  await click('#toggle-button:has-text("展开")');
+  await click('tp-yt-paper-radio-button[name="VIDEO_CONTAINS_SYNTHETIC_MEDIA_YES"]');
+  last = '检查 YouTube 处理结果';
+  await wait(
+    () => !!document.querySelector('a[href*="youtu.be/"],a[href*="youtube.com/shorts/"]'),
+    undefined,
+    180000,
+  );
+  const id = await page.evaluate(
+    () =>
+      [...document.links]
+        .map((a) => a.href.match(/(?:youtu\.be\/|youtube\.com\/shorts\/)([\w-]{11})/))
+        .find(Boolean)?.[1],
+  );
+  check(id, '上传回执缺失');
+  for (let i = 0; i < 3; i++) await click('#next-button');
+  await click('tp-yt-paper-radio-button[name="PUBLIC"]');
+  await wait(() => document.querySelector('#done-button')?.innerText.trim() === '发布', undefined, 180000);
+  check(
+    await page.evaluate(
+      (name) => document.querySelector('#entity-name')?.innerText.trim() === name,
+      job.account.name,
+    ),
+    '频道已变化',
+  );
+  last = '检查发布回执';
+  submitted = true;
+  await click('#done-button');
+  await wait(() => /已发布视频|视频已发布/.test(document.body.innerText), undefined, 60000);
+  return { receipt: id, submitted: true };
+}
+try {
+  const profile = (await profiles()).find((x) => x.name === job.profile);
+  check(profile, '未找到指定浏览器资料');
+  task = await createTaskSpace('创作台 ' + job.id, { profileId: profile.id });
+  page = task.page('p1');
+  const result = await (job.type === 'dy' ? douyin() : job.type === 'yt' ? youtube() : flow());
+  signal({ ok: true, ...result });
+} catch (e) {
+  if (job.prepareOnly && page)
+    signal({
+      progress:
+        String(e.message).slice(0, 150) +
+        ' ' +
+        (await snap())
+          .split('\n')
+          .filter((l) => /720p|时长|原始|秒|上传|失败|点数/.test(l))
+          .slice(-8)
+          .map((l) => l.trim().slice(0, 32))
+          .join(' '),
+    });
+  signal({
+    error:
+      (String(e.message).startsWith('studio:') ? e.message.slice(7) : last + '未完成') +
+      (submitted ? '，已提交，请勿重复操作' : ''),
+  });
+}
+if (task && (await listTaskSpaces()).some((s) => s.id === task.spaceId && s.ownership === 'agent'))
+  await task.finish({ keep: [] });

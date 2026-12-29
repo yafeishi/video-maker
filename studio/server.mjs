@@ -2,6 +2,7 @@
 // 浏览器打开 http://127.0.0.1:4400 ：选片、实时预览 render(t)、拖时间轴、渲静帧 / 联系表 / 成片、看日志、播成片
 // 只跑白名单里的任务（build.sh 步骤、静帧、联系表、配音检查、发布文案），项目路径限定在 templates/ 和 films/ 之下
 import fs from 'fs'; import path from 'path'; import { spawn } from 'child_process'; import { fileURLToPath } from 'url';
+import { creatorAPI, ensureFree, isCreator } from './creator/api.mjs';
 import { serve, sendFile } from '../core/render/serve.mjs';
 import { placeSegments } from '../core/edit/timeline.mjs';
 import { addCTA } from '../tools/add-cta.mjs';
@@ -29,7 +30,9 @@ function readBrief(rel) {
   if (!fs.existsSync(file)) return null;
   let data;
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error('brief.json 无法解析'); }
-  return normalizeBrief(data);
+  const brief = normalizeBrief(data);
+  if (brief && isCreator(dir)) brief.production = data.production;
+  return brief;
 }
 function writeBriefFile(file, brief) {
   const tmp = file + '.tmp';
@@ -39,6 +42,7 @@ function writeBriefFile(file, brief) {
 function saveBrief(rel, raw) {
   const dir = filmDir(rel);
   if (!dir) throw new Error('简报只放在 films/片名');
+  if (isCreator(dir)) throw new Error('请在创作台修改分镜简报');
   const brief = normalizeBrief(raw);
   if (!brief) throw new Error('缺少简报');
   writeBriefFile(path.join(dir, 'brief.json'), brief);
@@ -77,7 +81,7 @@ function saveStatus(rel, raw) {
   if (fs.existsSync(file)) {
     try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error('status.json 无法解析'); }
   }
-  const status = normalizeStatus(raw, { line, prev, stamp: true });
+  const status = normalizeStatus({ ...raw, pipeline: prev?.pipeline || null }, { line, prev, stamp: true });
   writeBriefFile(file, status);
   return { ...status, saved: true };
 }
@@ -86,7 +90,7 @@ function saveStatus(rel, raw) {
 function projectDir(rel) {
   if (typeof rel !== 'string') return null;
   const parts = rel.split('/');
-  if (parts.length !== 2 || !KINDS[parts[0]] || !NAME_RE.test(parts[1])) return null;
+  if (parts.length !== 2 || !Object.hasOwn(KINDS, parts[0]) || !NAME_RE.test(parts[1])) return null;
   const abs = path.join(ROOT, parts[0], parts[1]);
   return fs.existsSync(path.join(abs, 'index.html')) ? abs : null;
 }
@@ -95,18 +99,19 @@ const mtime = p => { try { return fs.statSync(p).mtimeMs; } catch { return 0; } 
 function describe(kind, name) {
   const rel = `${kind}/${name}`, abs = path.join(ROOT, rel);
   const html = fs.readFileSync(path.join(abs, 'index.html'), 'utf8');
-  const title = (/<title>([^<]*)<\/title>/.exec(html) || [, name])[1].trim();
+  const creator = readJSON(path.join(abs, 'creator.json'));
+  const title = creator?.title || (/^#\s*《([^》]+)》/m.exec(exists(abs, 'TREATMENT.md') ? fs.readFileSync(path.join(abs, 'TREATMENT.md'), 'utf8') : '') || [])[1] || (/<title>([^<]*)<\/title>/.exec(html) || [, name])[1].trim();
   const filmKind = filmKindOf(abs);
   const out = f => exists(abs, 'out', f) ? `/${rel}/out/${f}` : null;
   const stills = exists(abs, 'stills') ? fs.readdirSync(path.join(abs, 'stills')).filter(f => f.endsWith('.jpg')).sort((a, b) => mtime(path.join(abs, 'stills', b)) - mtime(path.join(abs, 'stills', a))).slice(0, 12).map(f => `/${rel}/stills/${f}`) : [];
   return {
-    kind: KINDS[kind], filmKind, name, path: rel, title,
+    kind: KINDS[kind], creator: creator?.mode, filmKind, name, path: rel, title,
     poster: exists(abs, 'poster.jpg') ? `/${rel}/poster.jpg` : out('poster.jpg'),
     film: out(`${name}.mp4`), copy: out('copy.json'), copyTime: mtime(path.join(abs, 'out', 'copy.json')), srt: out(`${name}.srt`), mix: out('mix.wav'), mixTime: mtime(path.join(abs, 'out', 'mix.wav')),
     docs: ['brief.json', 'status.json', 'STYLE.md', 'TREATMENT.md', 'CREDITS', 'publish.json', 'film.json'].filter(f => exists(abs, f)).map(f => `/${rel}/${f}`),
     build: exists(abs, 'build.sh'), stills,
     task: kind === 'films' ? taskOf(rel, abs) : null,
-    updated: Math.max(...['film.js', 'index.html', 'lines.json', 'poster.jpg'].map(f => mtime(path.join(abs, f)))),
+    updated: Math.max(...['film.js', 'index.html', 'lines.json', 'poster.jpg', 'creator.json', 'status.json'].map(f => mtime(path.join(abs, f)))),
     codeTime: Math.max(...['film.js', 'lines.json', 'audio.py'].map(f => mtime(path.join(abs, f)))),
     copySrcTime: Math.max(...['TREATMENT.md', 'lines.json', 'STYLE.md', 'CREDITS', 'publish.json', 'events.json'].map(f => mtime(path.join(abs, f)))),
   };
@@ -118,7 +123,7 @@ function taskOf(rel, abs) {
   let status, statusError = '';
   try { status = loadStatus(abs, line); } catch (e) { status = { ...defaultStatus(line), saved: false }; statusError = e.message; }
   return {
-    line, stylePack: brief?.stylePack || '', style: brief?.style || '', voice: brief?.voice || '',
+    line, stylePack: brief?.stylePack || '', style: brief?.style || '', voice: brief?.production?.voice || brief?.voice || '',
     voiceRate: brief?.voiceRate || '', watermark: brief?.watermark || '', aspect: brief?.aspect || '',
     stage: status.stage, owner: status.owner, ownerLocked: !!status.ownerLocked, ops: status.ops,
     handoff: status.handoff, publish: status.publish, pipeline: status.pipeline || null, gate: gateOf(status.pipeline), notes: status.notes || '', updatedAt: status.updatedAt,
@@ -239,10 +244,24 @@ function taskCommand(dir, task, a = {}) {
     default: throw new Error('未知任务 ' + task);
   }
 }
+function idle(dir) {
+  ensureFree(dir);
+  for (const j of jobs.values()) if (path.join(ROOT, j.path) === dir && j.status === 'running') throw new Error('这部片已有任务在跑，等它结束或先取消');
+}
 function startJob(rel, task, a) {
   const dir = projectDir(rel); if (!dir) throw new Error('项目不存在');
-  for (const j of jobs.values()) if (j.path === rel && j.status === 'running') throw new Error('这部片已有任务在跑，等它结束或先取消');
-  const [cmd, argv] = taskCommand(dir, task, a);
+  idle(dir);
+  const state = rel.startsWith('films/') ? readStatus(rel).pipeline?.state : null;
+  const creator = isCreator(dir);
+  if (creator && a.revision !== readJSON(path.join(dir,'creator.json'))?.revision) throw new Error('请从创作台打开最新稿件');
+  if (creator && task !== 'build') throw new Error('请回创作台操作此项目');
+  const render = task === 'build' || (task === 'edit' && (!a.steps?.length || !a.steps.every(s => ['ingest','shots','frames'].includes(s))));
+  const gated = (creator || state) && render;
+  if (gated && state !== 'remix_approved') throw new Error('请先完成脚本审批 A，重做成片需先退回');
+  if (gated && a.steps?.length) throw new Error('审批项目请使用完整出片');
+  if (creator && readJSON(path.join(dir,'creator.json'))?.mode === 'dub' && a.confirmVoice !== true)
+    throw new Error('请在创作台确认使用 MiniMax 配音额度');
+  const [cmd, argv] = gated ? [process.execPath, [path.join(ROOT, 'tools/build-if-approved.mjs'), dir]] : taskCommand(dir, task, a);
   const id = String(++seq);
   const p = spawn(cmd, argv, { cwd: dir, env: { ...process.env, WORKBENCH_ROOT: ROOT, FORCE_COLOR: '0' }, detached: true });
   const job = { id, path: rel, task, args: a, status: 'running', started: Date.now(), ended: 0, code: null, log: [], subs: new Set(), proc: p };
@@ -254,7 +273,7 @@ function startJob(rel, task, a) {
     job.subs.clear();
   });
   jobs.set(id, job);
-  if (jobs.size > 50) jobs.delete(jobs.keys().next().value);
+  if (jobs.size > 50) jobs.delete([...jobs.values()].find(j => j.ended)?.id);
   return job;
 }
 const pub = j => ({ id: j.id, path: j.path, task: j.task, args: j.args, status: j.status, started: j.started, ended: j.ended, code: j.code, tail: j.log.slice(-1)[0] || '' });
@@ -280,13 +299,32 @@ function watch(rel, res) {
 
 // ———————— HTTP ————————
 const json = (res, code, data) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
-const body = req => new Promise((ok, bad) => { let s = ''; req.on('data', c => { s += c; if (s.length > 1e5) req.destroy(); }); req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch (e) { bad(e); } }); });
+async function body(req) {
+  const limit = req.url.startsWith('/api/creator/analyze') ? 1800000 : 100000;
+  req.setEncoding('utf8');
+  let raw = '';
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > limit) throw new Error('请求内容过大');
+  }
+  return raw ? JSON.parse(raw) : {};
+}
 
 async function api(req, res, u) {
-  if (u === '/' || u === '/index.html') { sendFile(req, res, ROOT, '/studio/index.html'); return true; }
-  if (!u.startsWith('/api/')) return false;
+  if (u === '/' || u === '/index.html') { sendFile(req, res, ROOT, '/studio/creator/index.html'); return true; }
+  if (u === '/studio' || u === '/studio/') { sendFile(req, res, ROOT, '/studio/index.html'); return true; }
+  if (!u.startsWith('/api/')) {
+    if (path.normalize(u).split('/').some(p => p.startsWith('.'))) { res.writeHead(403); res.end(); return true; }
+    return false;
+  }
   const q = new URL(req.url, 'http://x').searchParams;
   try {
+    if (req.method === 'POST' && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)
+      return json(res, 403, { error: '请从工作台提交' }), true;
+    if (u.startsWith('/api/creator/')) {
+      await creatorAPI(req, res, u, {root: ROOT, filmDir, body, json, idle});
+      return true;
+    }
     if (u === '/api/projects' && req.method === 'GET') return json(res, 200, listProjects()), true;
     if (u === '/api/catalog' && req.method === 'GET') return json(res, 200, catalog), true;
     if (u === '/api/tasks' && req.method === 'GET') {
@@ -310,7 +348,10 @@ async function api(req, res, u) {
       if (!dir) return json(res, 404, { error: '项目不存在' }), true;
       if (!['approve-a', 'reject-a', 'approve-b', 'reject-b'].includes(b.action)) throw new Error('action 只能是 approve-a / reject-a / approve-b / reject-b');
       if (b.clicked !== true) throw new Error('审批须本人在网页点击');
-      applyGate(dir, b.action, { by: '用户（工作室网页）', note: b.note || '' });
+      idle(dir);
+      if (isCreator(dir) && b.revision !== readJSON(path.join(dir,'creator.json'))?.revision) throw new Error('请在创作台打开当前版本审批');
+      if (isCreator(dir) && b.gateTime !== readStatus(b.path).pipeline?.updatedAt) throw new Error('审批版本已更新，请刷新后重审');
+      applyGate(dir, b.action, { by: '用户（工作室网页）', note: b.note || '', heard: b.heard });
       const task = readStatus(b.path);
       return json(res, 200, { path: b.path, task: { ...task, gate: gateOf(task.pipeline) } }), true;
     }

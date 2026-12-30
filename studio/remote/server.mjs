@@ -21,6 +21,7 @@ import { sendFile } from '../../core/render/serve.mjs';
 import { read, write, draft, savePlan } from '../creator/plan.mjs';
 import { applyGate } from '../../tools/pipeline-lib.mjs';
 import { ego } from './ego.mjs';
+import { checkPin, isPin } from './pin.mjs';
 import { continuation, languages, rawPath, checksum, copyVoices } from './recovery.mjs';
 
 process.umask(0o077);
@@ -50,6 +51,7 @@ if (!fs.existsSync(dbFile)) {
   });
 }
 const db = read(dbFile);
+const pinSecret = db.users.some(u => u.pin) ? fs.readFileSync(path.join(HOME, 'studio-pin.key')) : null;
 db.usage ??= [];
 const persist = () => write(dbFile, db);
 const safeUser = (u) => ({ id: u.id, name: u.name, groups: u.groups, disabled: u.disabled || false });
@@ -1149,7 +1151,20 @@ const server = http.createServer(async (req, res) => {
       const recent = (attempts.get(ip) || []).filter((t) => now - t < 60000);
       if (recent.length > 9) return json(res, 429, { error: '请一分钟后再试' });
       attempts.set(ip, [...recent, now]);
-      const user = db.users.find((u) => !u.disabled && u.code === digest(text(b.code)));
+      const code = text(b.code);
+      let user;
+      if (pinSecret && isPin(code)) {
+        const result = checkPin(db, code, pinSecret, ip, now);
+        if (result.retry) {
+          res.setHeader('Retry-After', result.retry);
+          return json(res, 429, { error: '登录码输错次数过多，请在 ' + Math.ceil(result.retry / 60) + ' 分钟后重试' });
+        }
+        user = result.user;
+        if (!user) persist();
+      } else {
+        const hash = digest(code);
+        user = db.users.find((u) => !u.disabled && !u.pin && u.code === hash);
+      }
       if (!user) return json(res, 401, { error: '登录码无效或已停用' });
       const value = key();
       db.sessions = db.sessions.filter((s) => s.until > now);

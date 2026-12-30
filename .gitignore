@@ -106,3 +106,6 @@ puff-ops.json.*
 studio-data/
 /services/
 # <<< creator-studio runtime exclusions <<<
+
+# Installation-specific login secret
+studio-pin.key

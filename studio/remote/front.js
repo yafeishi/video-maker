@@ -1,5 +1,6 @@
 import { optionsFor, normalized, price, pool, labels } from './parameters.js';
 import { REVIEW_TAGS, trackLabel, formatTimestamp, shotAtTime, suggestCodeRender } from './review-helpers.js';
+import {shotGuide,insertShotTerm,loadEdits,autosave,clearEdits,logoutEdits} from './editor-tools.js';
 const $ = (s) => document.querySelector(s),
   app = $('#app'),
   modal = $('#modal');
@@ -97,6 +98,7 @@ async function api(url, body) {
   );
   const result = await r.json();
   if (r.status === 401) {
+    logoutEdits();
     opsSeed = null;
     refNotes = '';
     reviewExpanded = false;
@@ -246,11 +248,12 @@ function shotFields(plan,shots){
  <div class="spread"><strong class="accent">镜头 ${name}　<span class="range"></span></strong>
  <div class="row">${k?action('up','上移','small'):''}${k<shots.length-1?action('down','下移','small'):''}${shots.length>2?action('drop','删除','quiet small'):''}</div></div>
  <div class="timings">
- ${timeField('duration',s.duration,plan.puff?'中文秒数':'时长（秒）')}
- ${plan.puff?timeField('enDuration',s.enDuration??s.duration,'英文秒数')+'<label class="field">说话人<select name="speaker'+k+'"><option>爸爸</option><option '+(s.speaker==='泡芙'?'selected':'')+'>泡芙</option></select></label>':clip?field('说话人（可选）','speaker'+k,s.speaker,false,'maxlength="24"'):''}
+ ${timeField('duration',s.duration,plan.mode==='dub'?'中英共用秒数':plan.puff?'中文秒数':'时长（秒）')}
+ ${plan.puff?(plan.mode==='dub'?'':timeField('enDuration',s.enDuration??s.duration,'英文秒数'))+'<label class="field">说话人<select name="speaker'+k+'"><option>爸爸</option><option '+(s.speaker==='泡芙'?'selected':'')+'>泡芙</option></select></label>':clip?field('说话人（可选）','speaker'+k,s.speaker,false,'maxlength="24"'):''}
  </div>
  ${field(card?'画面备注（供编排参考）':'画面与动作','visual'+k,s.visual,true,'maxlength="300" required')}
  ${card?'':'<div class="fields">'+field('景别与运镜','camera'+k,s.camera,false,'maxlength="80" placeholder="例如，近景缓慢推进"')+field('声音与环境','sound'+k,s.sound,false,'maxlength="100" placeholder="例如，雨声渐弱"')+'</div>'}
+ ${card?'':shotGuide(h)}
  ${field(clip?'台词（留空表示无对白）':card?'旁白与字幕':'中文台词','zh'+k,s.zh,false,clip?'maxlength="120"':'maxlength="64" required')}
  ${plan.puff?field('英文台词','en'+k,s.en,false,'maxlength="120" required'):''}
  </section>`;
@@ -299,6 +302,7 @@ function modifyShots(b,a){
  }
  f.querySelector('#shots').innerHTML=shotFields(p,shots);
  track(f);
+ autosave(data.me,item(),readEditorChanges());
  if(a==='add')f.querySelector('#shots .shot:last-child textarea').focus();
 }
 function directorBox(i) {
@@ -313,10 +317,11 @@ function directorBox(i) {
  </section>`;
 }
 function editor(i) {
- const p=i.plan;
+ const edits=loadEdits(data.me,i);
+ const p={...i.plan,...edits};
  return `<div class="stack">${directorBox(i)}<form class="panel stack" data-op="inspect">
- <h2>分镜脚本</h2>
- <p class="hint">${p.puff?(p.mode==='dub'?'先做一条底片，再配中英文声音。':'中英文各生成一条，爸爸开场，泡芙两版都要说话。'):i.kind==='cards'?'按旁白合成竖屏字卡，配音较长时会延长镜头。':'每条视频使用整份脚本。修改和保存不消耗 Flow 积分。'}</p>
+ <div class="spread"><h2>分镜脚本</h2><small role="status" id="save-status" data-item="${i.id}">${edits?'已恢复编辑草稿':'编辑时自动保存'}</small></div>
+ <p class="hint">${p.puff?(p.mode==='dub'?'两版共用底片和镜头时长。确认后先检查配音长度，再生成底片。':'中英文各生成一条，爸爸开场，泡芙两版都要说话。'):i.kind==='cards'?'按旁白合成竖屏字卡，配音较长时会延长镜头。':'每条视频使用整份脚本。修改和保存不消耗 Flow 积分。'}</p>
  ${field('标题','title',p.title,false,'required maxlength="'+(i.kind==='clip'?30:50)+'"')}
  <details><summary>发布文案${p.puff?'与英文标题':''}</summary><div class="stack">${field('发布文案','copy',p.copy,true)}${p.puff?field('英文标题','titleEn',p.titleEn)+field('英文文案','copyEn',p.copyEn,true):''}</div></details>
  <div class="spread timingbar"><strong id="timing"></strong>${action('average','均分时长','small')}</div>
@@ -342,7 +347,8 @@ function checkStory(i){
  <label class="field">本次使用<select required name="frameChoice"><option value="">请选择画面</option><option value="test">使用这张试图</option><option value="original">仍用原设置 · ${current}</option></select></label>`:
  waiting?'<p class="running">正在试图，完成后可选择是否采用</p>':
  `<input type="hidden" name="frameChoice" value="original">${test?'<a class="warn" href="#'+test.id+'">查看试图任务</a>':''}
- ${!test||test.state==='failed'&&!test.recoverable?action('testFrame','先试一张画面 · 0 点'):''}
+ ${!test||test.state==='failed'&&!test.recoverable&&!test.uncertain?action('testFrame','先试一张画面 · 0 点'):''}
+ ${test?.uncertain?'<p class="warn">试图中断，可继续使用原设置。请先核对试图结果，避免重复提交。</p>':''}
  <small>可选。用首镜构图试一张 1K 图片，占用 1 张免费额度。画面可作为${i.params.source==='素材'?'参考素材':'首帧'}，视频效果仍由模型生成。</small>`}
  ` }
  <section class="stack divider"><h3>镜头顺序 · ${p.seconds} 秒</h3>${p.shots.map((s,k)=>`<div><strong class="accent">${k+1} · ${s.duration} 秒${s.en&&s.enDuration!==s.duration?' / 英 '+s.enDuration+' 秒':''}</strong>　${h(s.camera)}<p>${h(s.visual)}</p><p class="hint">${h([s.sound,s.speaker,s.zh,s.en].filter(Boolean).join(' · '))}</p></div>`).join('')}</section>
@@ -351,19 +357,25 @@ function checkStory(i){
  <button class="primary" ${waiting||blocked?'disabled':''}>${card?'确认合成口播':'确认生成 '+r.count+' 条视频 · 最多 '+r.credits+' 点'}</button>
  <small>确认后才开始制作。参数或点数超出预期时会停止，完成后还需审片和确认发布。</small></form>`;
 }
+function publicLink(url,label) {
+  return url ? '<a class="profile-url" target="_blank" rel="noopener noreferrer" href="'+h(url)+'">'+h(label)+' ↗<br>'+h(url)+'</a>' : '';
+}
+function accountLinks(g){
+  return ['dy','yt'].map(k=>g[k]?publicLink(g.bindings[k].home,(k==='dy'?'抖音':'YouTube')+' · '+g[k]):'').join('');
+}
 function publication(i) {
   const targets = data.groups
     .flatMap((g) =>
       ['dy', 'yt']
-        .filter((k) => g[k] && !i.posts.some((t) => t.platform === k && t.account === g[k]))
+        .filter((k) => g[k] && g.bindings[k].home && !i.posts.some((t) => !t.retryable && t.platform === k && t.destination === g.bindings[k].destination))
         .map(
           (k) =>
-            `<option value="${g.id}:${k}">${h(g.label)} · ${k === 'dy' ? '抖音' : 'YouTube'} · ${h(g[k])}${k === 'yt' && i.plan.puff ? '（英文）' : ''}</option>`,
+            `<option data-home="${h(g.bindings[k].home)}" data-binding="${g.bindings[k].version}" data-name="${h(g[k])}" value="${g.id}:${k}">${h(g.label)} · ${k === 'dy' ? '抖音' : 'YouTube'} · ${h(g[k])}${k === 'yt' && i.plan.puff ? '（英文）' : ''}</option>`,
         ),
     )
     .join('');
   return `<div class="panel stack"><h2>发布作品</h2>
- ${i.posts.map((t) => `<div class="chip">${h(t.account)} · ${h(t.receipt ? '回执 ' + t.receipt : t.step)}</div>`).join('')}
+ ${i.posts.map((t) => `<div class="post-record"><strong>${h(t.account)} · ${h(t.receipt ? '回执 ' + t.receipt : t.step)}</strong>${publicLink(t.work,'查看作品')}${publicLink(t.home,'账号主页')}</div>`).join('')}
  ${
    targets
      ? `<form data-op="publish" class="stack"><label class="field">发布账号<select name="target" required><option value="">请选择账号</option>${targets}</select></label>
@@ -406,7 +418,8 @@ function isEditorDirty(plan, changes) {
       (s.camera || '') !== (o.camera || '') ||
       (s.sound || '') !== (o.sound || '') ||
       (s.zh || '') !== (o.zh || '') ||
-      (plan.puff && ((s.speaker || '') !== (o.speaker || '') || (s.en || '') !== (o.en || '')));
+      ((plan.puff || plan.mode==='clip') && (s.speaker || '') !== (o.speaker || '')) ||
+      (plan.puff && (s.en || '') !== (o.en || ''));
   });
 }
 function review(i) {
@@ -439,6 +452,20 @@ function review(i) {
   <div id="review-notes-body" class="stack">${reviewNotesBody(i)}</div>
  </section></div>`;
 }
+function recoveryPanel(i){
+  const r=i.recovery;
+  if(!r)return '';
+  const names=langs=>langs.map(x=>x==='en'?'英文':'中文').join('、');
+  const voice=i.plan.mode==='dub'?'沿用已有配音，缺少的录音另计配音用量。':'';
+  return `<form class="panel stack" data-op="resume"><h2>继续制作</h2>
+  ${r.reuse.length?'<div>沿用原片 · '+names(r.reuse)+'</div>':''}
+  ${r.fetch.length?'<div>仅取回原片 · '+names(r.fetch)+' · 0 点</div>':''}
+  ${r.create.length?'<div>尚需生成 · '+names(r.create)+'</div>':''}
+  <small>沿用已确认的分镜及首帧。${voice}</small>
+  ${r.blocked.length?'<p class="warn">'+names(r.blocked)+'提交结果待核对。请管理员先检查原项目，避免重复扣费。</p>':
+  '<button class="primary">'+(r.credits?'仅补生成 '+names(r.create)+' · 最多 '+r.credits+' 点':r.fetch.length?'取回并重新合成 · 0 点':'重新合成 · 0 点')+'</button>'}
+  </form>`;
+}
 function detail(i) {
   const image = i.kind === 'image';
   const media =
@@ -453,6 +480,7 @@ function detail(i) {
   return `<a class="sub" href="#library">← 作品库</a>${i.parent?'<a class="btn small" href="#'+i.parent+'">'+(image?'返回分镜':'查看原作品')+'</a>':''}${image?'':guide(i.completed?4:i.state==='draft'?i.review?2:1:3)}<section class="stage${reviewExpanded && !image && i.completed ? ' review-expanded' : ''}"><div class="stack">
  <h1>${h(i.title)}</h1>
  ${i.recoverable && !i.pending ? '<form class="panel stack" data-op="restore"><p>已生成，下载尚未完成。可从原项目取回，不会重复扣费。</p><button class="primary">取回原文件</button></form>' : i.error ? '<p class="warn">' + h(i.error) + '</p>' : ''}
+ ${recoveryPanel(i)}
  ${i.pending ? '<div class="panel stack"><div class="running">' + h(i.status) + '</div><small>可离开页面，稍后在作品库查看进度。</small></div>' : i.state === 'draft' ? i.review?checkStory(i):editor(i) : image ? media : i.completed ? review(i) : ''}</div>
  <aside class="stack side"><section class="stack panel"><h2>${types[i.kind]} · ${h(i.status)}</h2>
  <small>${time(i.created)}</small><p>${h(line(i.params))}</p>
@@ -491,11 +519,12 @@ function admin() {
    label: '分组名称',
    profile: '浏览器资料名称',
    dy: '抖音昵称',
+   dyHome: '抖音主页完整链接',
    yt: 'YouTube 频道名称',
    channel: 'YouTube 频道 ID',
  })
    .map(([k, v]) => field(v, k, g[k]))
-   .join('')}<button>保存绑定</button></form>`,
+   .join('')}<small>YouTube 主页由频道 ID 自动生成。抖音请粘贴作者主页地址。</small><button>保存绑定</button>${accountLinks(g)}</form>`,
    )
    .join('')}</aside></div>`;
 }
@@ -518,6 +547,7 @@ function render() {
     library: '作品库',
     guide: '提示词手册',
     ...(user.groups.includes('puff') ? { ops: '泡芙运营' } : {}),
+    ...(!owner && user.groups.length ? { accounts: '发布账号' } : {}),
     ...(owner ? { admin: '账号管理' } : {}),
   })
     .map(
@@ -531,6 +561,10 @@ function render() {
         '</a>',
     )
     .join('');
+  if(hash==='accounts') {
+    app.innerHTML='<h1>发布账号</h1><div class="stack">'+data.groups.map(g=>'<section class="panel stack"><h2>'+h(g.label)+'</h2>'+(accountLinks(g)||'<small>待管理员绑定</small>')+'</section>').join('')+'</div>';
+    return;
+  }
   if (hash === 'guide') {
     app.innerHTML =
       '<section class="stack"><h1>提示词参考手册</h1><div id="guide-root" class="stack"><p class="running">读取手册</p></div></section>';
@@ -667,6 +701,7 @@ document.addEventListener('keydown', (e) => {
 });
 document.addEventListener('input', (e) => {
   if(e.target.closest('#shots'))track(e.target.closest('form'));
+  if(e.target.closest('form[data-op="inspect"]'))autosave(data.me,item(),readEditorChanges());
   if (e.target.id === 'topic') {
     topic = e.target.value;
     const slot = $('#track-hint');
@@ -717,7 +752,7 @@ document.addEventListener('change', async (e) => {
       p = item().plan,
       en = yt && p.puff;
     $('#preview').innerHTML = el.value
-      ? `<div class="stack"><b>${h(en ? p.titleEn : p.title)}</b><p>${h(en ? p.copyEn : p.copy)}</p>${yt ? '<label class="field">是否专为儿童制作<select name="kids" required><option value="">请选择</option><option value="yes">是</option><option value="no">否</option></select></label>' : ''}</div>`
+      ? `<div class="stack">${publicLink(el.selectedOptions[0].dataset.home,'打开账号主页')}<b>${h(en ? p.titleEn : p.title)}</b><p>${h(en ? p.copyEn : p.copy)}</p>${yt ? '<label class="field">是否专为儿童制作<select name="kids" required><option value="">请选择</option><option value="yes">是</option><option value="no">否</option></select></label>' : ''}</div>`
       : '';
   }
 });
@@ -725,6 +760,7 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-act]');
   if (!b || submitting) return;
   const a = b.dataset.act;
+  if(a==='addTerm')return insertShotTerm(b,toast);
   if(['up','down','add','drop','average'].includes(a))return modifyShots(b,a);
   if(a==='exportStory'){
     const i=item(),p=i.plan,f=$('#shots')?.closest('form'),shots=f?readShots(f):p.shots;
@@ -851,6 +887,7 @@ document.addEventListener('click', async (e) => {
           ? { op: 'undoStory', id: i.id, revision: i.plan.revision }
           : { op: 'reviseStory', id: i.id, revision: i.plan.revision, instruction: '', useNotes: true, ...(changes ? { changes } : {}) },
       );
+      clearEdits(data.me,i);
       await update(true);
       toast(a === 'undoStory' ? '已撤回上一版分镜' : 'AI 导演已按标注更新分镜，可随时撤回');
     } catch (err) {
@@ -904,6 +941,7 @@ document.addEventListener('click', async (e) => {
         toast('已同步');
       } else {
         await api('logout', {});
+        logoutEdits();
         opsSeed = null;
         refNotes = '';
         reviewExpanded = false;
@@ -968,6 +1006,11 @@ document.addEventListener('submit', async (e) => {
     b.revision=i.plan.revision;b.credits=r.credits;b.ticket=r.ticket;b.confirm=true;
     if(r.credits&&!confirm('确认向 Flow 提交 '+r.count+' 条视频？最多消耗 '+r.credits+' 点。'+(i.plan.mode==='dub'?'另计配音用量。':'')))return;
   }
+  if (op === 'resume') {
+    const r=i.recovery;
+    if(!r || !confirm('继续这版分镜？最多消耗 '+r.credits+' 个 Flow 点数。'+(i.plan.mode==='dub'?'缺少的录音会使用配音额度。':'')))return;
+    Object.assign(b,{resume:r,credits:r.credits,revision:i.plan.revision,confirm:true});
+  }
   if (op === 'annotate') {
     b.mode = 'add';
     b.time = Number(v.time || 0);
@@ -993,9 +1036,11 @@ document.addEventListener('submit', async (e) => {
   }
   if (op === 'publish') {
     [b.group, b.platform] = v.target.split(':');
-    b.name = data.groups.find((g) => g.id === b.group)[b.platform];
+    const option=f.elements.target.selectedOptions[0];
+    b.name=option.dataset.name;
+    b.binding=option.dataset.binding;
     b.kids = v.kids === 'yes';
-    if (!confirm('确认公开发布到 ' + (b.platform === 'yt' ? 'YouTube' : '抖音') + '「' + b.name + '」？'))
+    if (!confirm('确认公开发布到 ' + (b.platform === 'yt' ? 'YouTube' : '抖音') + '「' + option.textContent + '」？'))
       return;
     b.confirm = true;
   }
@@ -1006,6 +1051,7 @@ document.addEventListener('submit', async (e) => {
   button.textContent = b.op === 'draft' ? '正在创作分镜…' : b.op === 'reviseStory' ? 'AI 导演正在修改…' : b.op === 'reviseFromReview' && b.aiRevise ? 'AI 导演正在按标注修改…' : '处理中…';
   try {
     const r = await api(op === 'login' ? 'login' : 'action', b);
+    if(['saveStory','inspect','reviseStory'].includes(b.op))clearEdits(data.me,i);
     if(b.op==='saveStory')toast('草稿已保存到作品库');
     if(b.op==='annotate'){
       if(i && r.annotations) i.annotations = r.annotations;

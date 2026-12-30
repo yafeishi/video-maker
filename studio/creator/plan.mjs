@@ -65,6 +65,7 @@ export function validate(data) {
     const enDuration = c.puff ? (s.enDuration ?? duration) : duration;
     if (!Number.isFinite(enDuration) || enDuration < 0.5 || enDuration > 20)
       throw new Error('英文每段时长应在 0.5–20 秒之间');
+    if (c.mode === 'dub' && enDuration !== duration) throw new Error('固定声线共用底片，每镜中英文时长必须相同');
     return { speaker, duration, enDuration, zh, en,
       camera:field(s.camera||'',80,'景别和运镜',false),sound:field(s.sound||'',100,'声音',false),visual: field(s.visual, 300, '画面指令') };
   });
@@ -124,6 +125,7 @@ ${format} 整片 ${c.seconds} 秒，正好 ${count} 段，duration 为秒数。�
     sum += weights[i];
     const end = Math.round((c.seconds * 10 * sum) / total);
     s.duration = (end - position) / 10;
+    if (c.mode === 'dub') s.enDuration=s.duration;
     position = end;
   });
   return validate({ ...doc, ...c });

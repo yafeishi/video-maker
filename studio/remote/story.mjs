@@ -1,5 +1,6 @@
 import {ask,validate} from '../creator/plan.mjs';
 import {price} from './parameters.js';
+import { continuityChecks } from './preflight.mjs';
 import {IMAGE_ENHANCE_OUTLINE,VIDEO_ENHANCE_OUTLINE} from './prompt-guide.js';
 import {formatAnnotationsPrompt} from './review-helpers.js';
 
@@ -194,7 +195,7 @@ export async function reviseStoryPlan(plan,opts={}){
   const shots=d.shots.map((s)=>({...s}));
   normalizeDurations(shots,plan.seconds,'duration');
   if(plan.puff){
-    const hasEnDur=shots.some((s)=>Number(s.enDuration)>0);
+    const hasEnDur=plan.mode!=='dub' && shots.some((s)=>Number(s.enDuration)>0);
     if(!hasEnDur){
       shots.forEach((s)=>{s.enDuration=s.duration;});
     }else{
@@ -242,12 +243,12 @@ export function prompt(plan,lang='zh',params={}){
 export function reviewStory(item){
  const {plan,params}=item;
  const prompts=plan.mode==='cards'?[]:(plan.mode==='sync'?['zh','en']:['zh']).map(lang=>prompt(plan,lang,params));
- const warnings=[];
+ const warnings=continuityChecks(item);
  plan.shots.forEach((s,k)=>{
    if(s.zh?.replace(/[\s，。？！、,?!.]/g,'').length>s.duration*5)warnings.push('第 '+(k+1)+' 镜台词较密，建议缩短或延长镜头');
    if(s.en?.split(/\s+/).length>s.enDuration*2.8)warnings.push('第 '+(k+1)+' 镜英文可能说不完');
  });
- if(item.kind==='clip'&&!item.hasFrame&&!item.character)warnings.push('当前未选参考图，主体外观将由模型决定');
+ if(item.kind==='clip'&&!item.hasFrame&&!item.character&&!item.testId)warnings.push('当前未选参考图，主体外观将由模型决定');
  if(params.count>1)warnings.push('已选 '+params.count+' 条候选，会按每条视频计费');
  return {...quote(item),prompts,warnings};
 }

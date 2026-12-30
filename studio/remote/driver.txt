@@ -256,8 +256,8 @@ async function flow() {
   const project = new URL(await page.url()).pathname.split('/')[2];
   stage(video ? '正在制作视频' : '正在绘制图片');
   last = '等待生成完成';
+  submitted = true; // A timed-out click may still have reached Flow.
   await click('button[aria-label="开始生成"]');
-  submitted = true;
   let ids;
   if (video) {
     await wait(
@@ -347,6 +347,18 @@ async function douyin() {
     ),
     '标题或文案不匹配',
   );
+  // The upload form need not show a nickname. Check a fresh creator home in this profile.
+  const identity = await task.newPage();
+  try {
+    await identity.goto('https://creator.douyin.com/creator-micro/home');
+    await identity.waitForFunction(
+      (name) => [...document.querySelectorAll('div[class*=name]')].some((e) => e.innerText.trim() === name),
+      job.account.name,
+      {timeout: 14000},
+    );
+  } finally {
+    await identity.close();
+  }
   last = '核对发布回执';
   submitted = true;
   await click('button:text-is("发布")');
@@ -413,6 +425,9 @@ async function youtube() {
     ),
     '频道已变化',
   );
+  check((await page.url()).startsWith(url) || await page.evaluate(
+    (channelUrl)=>[...document.links].some(a=>a.href.split('?')[0]===channelUrl), url
+  ), '频道 ID 已变化');
   last = '检查发布回执';
   submitted = true;
   await click('#done-button');
@@ -440,6 +455,7 @@ try {
           .join(' '),
     });
   signal({
+    submitted,
     error:
       (String(e.message).startsWith('studio:') ? e.message.slice(7) : last + '未完成') +
       (submitted ? '，已提交，请勿重复操作' : ''),

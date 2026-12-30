@@ -109,12 +109,13 @@ export async function showOps({ app, h, api, time, seed }) {
     try {
       const res = await api('ops?part=' + k);
       if (ticket !== seq || !root.isConnected) return;
-      const { rows, counts, syncedAt, local } = res;
+      const { rows, counts, syncedAt, local, homes=[] } = res;
       root.querySelector('#loaded').innerHTML = `
      <div class="spread"><p class="sub">同步于 ${time(syncedAt)} · 北京时间 · 每 5 分钟检查更新</p><button class="quiet small" id="reloadOps">刷新</button></div>
      ${Date.now() - syncedAt > 900000 ? '<p class="warn">同步延迟，当前显示最近一次成功同步的记录。</p>' : ''}
+     ${['posts','accounts'].includes(k)?homes.map(g=>'<a class="profile-url" href="'+esc(g.home)+'" target="_blank" rel="noopener noreferrer">'+esc(g.platform)+' · '+esc(g.name)+' ↗ '+esc(g.home)+'</a>').join(''):''}
      <div class="ops-stats">${['posts', 'teardowns', 'reviews', 'rules'].map((key) => '<div><small>' + tabs[key] + '</small><b>' + counts[key] + '</b></div>').join('')}</div>
-     ${k === 'posts' && local.length ? '<details class="panel"><summary>本工作台发布任务 · ' + local.length + '</summary>' + local.map((t) => '<p>' + esc(t.title) + ' · ' + esc(t.platform) + ' · ' + esc(t.status) + '</p>').join('') + '</details>' : ''}
+     ${k === 'posts' && local.length ? '<details class="panel"><summary>本工作台发布任务 · ' + local.length + '</summary>' + local.map((t) => '<p>' + esc(t.title) + ' · ' + esc(t.platform) + ' · ' + esc(t.status) + [t.work,t.home].map((url,i)=>url?'<a target="_blank" rel="noopener noreferrer" class="profile-url" href="'+esc(url)+'">'+(i?'账号主页':'查看作品')+' ↗ '+esc(url)+'</a>':'').join('') + '</p>').join('') + '</details>' : ''}
      <input type="search" aria-label="筛选运营记录" placeholder="按标题、日期或关键词筛选"><div class="stack" id="rows"></div>`;
       root.querySelector('#reloadOps').onclick = () => select(k);
       const box = root.querySelector('#rows');

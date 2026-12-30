@@ -31,10 +31,10 @@ export function showGuide({ app, h, insert, toast }) {
         const groupsHtml = sec.groups
           .map(
             (g) =>
-              '<div class="guide-group">' +
-              '<div class="guide-group-head"><strong>' + h(g.name) + '</strong><small>' + h(g.desc) + '</small></div>' +
+              '<details class="guide-group" '+(allOpen||query?'open':'')+'>' +
+              '<summary class="guide-group-head"><strong>' + h(g.name) + '</strong><small>' + h(g.desc) + '</small></summary>' +
               '<div class="guide-chips">' + g.items.map(chip).join('') + '</div>' +
-              '</div>',
+              '</details>',
           )
           .join('');
         return (
@@ -63,10 +63,10 @@ export function showGuide({ app, h, insert, toast }) {
     const html = cards
       .map(
         (sec) =>
-          '<div class="panel stack guide-card">' +
-          '<div><strong class="guide-title">' + h(sec.title) + '</strong><p class="hint">' + h(sec.desc) + '</p></div>' +
+          '<details class="panel guide-card" '+(allOpen||query?'open':'')+'>' +
+          '<summary><strong class="guide-title">' + h(sec.title) + '</strong><small>' + h(sec.desc) + '</small></summary>' +
           '<div class="guide-chips">' + sec.items.map(chip).join('') + '</div>' +
-          '</div>',
+          '</details>',
       )
       .join('');
     return (

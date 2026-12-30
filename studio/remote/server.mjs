@@ -1,4 +1,6 @@
 import { gzipSync } from 'node:zlib';
+import { douyinHome, homepage, workLink } from './accounts.mjs';
+import sharp from 'sharp';
 import { preview, tiny } from './previews.mjs';
 import {draftClip,validateStory,reviewStory,framePrompt,prompt,enhanceImagePrompt,reviseStoryPlan} from './story.mjs';
 import {shotAtTime} from './review-helpers.js';
@@ -19,6 +21,7 @@ import { sendFile } from '../../core/render/serve.mjs';
 import { read, write, draft, savePlan } from '../creator/plan.mjs';
 import { applyGate } from '../../tools/pipeline-lib.mjs';
 import { ego } from './ego.mjs';
+import { continuation, languages, rawPath, checksum, copyVoices } from './recovery.mjs';
 
 process.umask(0o077);
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -77,10 +80,17 @@ function account(user, id, platform) {
       ['dy', 'yt'].includes(platform) &&
       g.profile &&
       g[platform] &&
-      (platform === 'dy' || g.channel),
+      homepage(g,platform),
     '请先由管理员分配并绑定账号',
   );
-  return { profile: g.profile, name: g[platform], channel: g.channel };
+  return { profile: g.profile, name: g[platform], channel: g.channel, home: homepage(g,platform) };
+}
+// The version travels with the rendered option, never with a later poll's group data.
+function binding(g, platform) {
+  return digest(JSON.stringify([g.id, g.version, g.profile, platform, g[platform], homepage(g,platform)]));
+}
+function destination(dest, platform) {
+  return digest(JSON.stringify([platform, platform === 'yt' ? dest.channel : (dest.home || dest.dyHome || dest.profile)]));
 }
 const stages = {
   draft: '分镜待确认',
@@ -102,6 +112,7 @@ function actualCues(item) {
   return undefined;
 }
 function syncTestFrame(item) {
+  delete item.edits;
   if (!item.testId) return;
   const t = db.items.find((x) => x.id === item.testId);
   if (!t || t.title !== framePrompt(item)) delete item.testId;
@@ -121,6 +132,10 @@ function summary(item, user, recent) {
     .map((t) => ({
       platform: t.platform,
       account: t.account.name,
+      destination: destination(t.account,t.platform),
+      home:t.account.home || (t.platform==='yt'?homepage(t.account,'yt'):''),
+      work:workLink(t.platform,t.receipt),
+      retryable: t.state === 'failed',
       state: t.state,
       receipt: t.receipt || '',
       step: t.step,
@@ -129,6 +144,7 @@ function summary(item, user, recent) {
     archived: !!item.archived,
     character:item.character,
     review:item.review,
+    workingCopy:item.state==='draft'&&!item.review?item.edits?.[user.id]:undefined,
     testId:item.testId,
     parent:item.parent,
     usedTest:item.usedTest,
@@ -137,6 +153,8 @@ function summary(item, user, recent) {
     cues:actualCues(item),
     hasPrevPlan:!!(item.prevPlan?.shots && (!item.prevPlanFor || item.prevPlanFor === item.plan?.revision)),
     recoverable,
+    recovery: pending ? undefined : continuation(item,dir(item)),
+    uncertain: jobs.some(t=>t.state==='unknown'),
     params: item.params,
     outputs: item.outputs,
     quick:
@@ -158,7 +176,7 @@ function summary(item, user, recent) {
     status,
     pending: !!pending,
     posts,
-    ...(error ? { error: user.id === 'admin' ? error : '需要管理员核对，请稍后回来查看。' } : {}),
+    ...(error ? { error: user.id === 'admin' ? error : item.feedback || '需要管理员核对，请稍后回来查看。' } : {}),
   };
 }
 function view(user) {
@@ -171,7 +189,12 @@ function view(user) {
     items: db.items.filter((i) => allowed(user, i)).map((i, index) => summary(i, user, index < 4)),
     groups: db.groups
       .filter((g) => user.groups.includes(g.id))
-      .map((g) => (admin ? g : { id: g.id, label: g.label, dy: g.dy, yt: g.yt })),
+      .map((g) => ({
+        ...(admin ? g : { id: g.id, label: g.label, dy: g.dy, yt: g.yt }),
+        bindings: Object.fromEntries(['dy','yt'].map(k=>[k,{
+          version: binding(g,k), destination: destination(g,k), home:homepage(g,k),
+        }])),
+      })),
     ...(admin
       ? {
           users: db.users.map(safeUser),
@@ -199,6 +222,7 @@ function queue(item, user, action, options = {}) {
   };
   db.tasks.push(task);
   delete item.error;
+  delete item.feedback;
   persist();
   setImmediate(next);
 }
@@ -224,11 +248,18 @@ async function generate(item, job, step, lang) {
       : item.character || lang
         ? ref
         : undefined;
-    if (input && job.action !== 'restore') requireIt(fs.existsSync(input), '缺少参考图');
+    const part=lang ? (item.parts ??= {})[lang] ??= {} : null;
+    const restore=lang ? part.restore : job.action==='restore' ? item.restore : undefined;
+    if (input && !restore) requireIt(fs.existsSync(input), '缺少参考图');
     const id = job.id + (lang ? '-' + lang : '');
+    if (part && !restore) {
+      requireIt(!part.uncertain && !part.hash && (!job.resume || job.resume.create.includes(lang)), '未确认重新生成，已停止');
+      part.uncertain=true;
+      persist();
+    }
     const result = await ego(
       {
-        restore: job.action === 'restore' ? item.restore : undefined,
+        restore,
         type: image ? 'image' : 'video',
         profile: 'paofu',
         input,
@@ -240,7 +271,10 @@ async function generate(item, job, step, lang) {
       },
       step,
       ({ generated, actual, cost, ids, project }) => {
-        if (!lang && ids?.length === params.count && project) item.restore = { project, ids, actual, cost };
+        if (ids?.length === params.count && project) {
+          (part || item).restore = { project, ids, actual, cost };
+          if (part) part.uncertain=false;
+        }
         job.generated = true;
         item.receipts ??= [];
         item.receipts.push({ lang, generated, actual, cost });
@@ -249,7 +283,10 @@ async function generate(item, job, step, lang) {
         else if (!image) db.balanceDirty = true;
         persist();
       },
-    );
+    ).catch(e=>{
+      if(part && !restore && e.uncertain===false) part.uncertain=false;
+      throw e;
+    });
     requireIt(
       Object.entries(params).every(([k, v]) => result.actual?.[k] === v),
       '设置回执不符',
@@ -271,6 +308,11 @@ async function generate(item, job, step, lang) {
       item.outputs.push(info);
       fs.renameSync(source, lang ? path.join(dir(item), 'raw', lang + '.mp4') : outFile(item, i));
     }
+    if (lang) {
+      part.hash=checksum(rawPath(dir(item),lang));
+      part.uncertain=false;
+      persist();
+    }
     if (!lang) {
       item.completed = true;
       item.state = image ? 'image' : 'done';
@@ -286,7 +328,7 @@ async function generate(item, job, step, lang) {
     // Only delete our scratch directory when results are safely saved or can be downloaded again.
     if (
       item.completed ||
-      item.restore ||
+      item.restore || item.parts?.[lang]?.restore ||
       (lang && fs.existsSync(path.join(dir(item), 'raw', lang + '.mp4'))) ||
       !fs.readdirSync(tmp).length
     )
@@ -297,9 +339,32 @@ async function produce(item, task, step) {
   const film = dir(item),
     plan = item.plan;
   await mediaRun(process.execPath, [path.join(ROOT, 'tools/check-hook.mjs'), film]);
+  if (plan.mode==='dub') {
+    step('先校验两版配音时长，复用已缓存的声音');
+    try {
+      await mediaRun(path.join(ROOT,'.venv/bin/python'), [path.join(ROOT,'studio/creator/render.py'),film,'--check-voices']);
+    } catch(e) {
+      const match=e.stderr?.match(/VOICE_TOO_LONG (zh|en) (\d+)/);
+      if(match)fail('第 '+match[2]+' 镜'+(match[1]==='zh'?'中文':'英文')+'配音超时，请复制分镜缩短台词。');
+      fail('配音预检失败，请管理员核对配音服务后续作。');
+    }
+  }
   if (plan.puff) {
-    for (const lang of plan.mode === 'dub' ? ['zh'] : ['zh', 'en']) {
+    const langs=languages(plan);
+    // Check all retained files before spending anything on a missing language.
+    for(const lang of langs) {
+      const part=item.parts?.[lang];
+      if(part?.hash && fs.existsSync(rawPath(film,lang)))
+        requireIt(checksum(rawPath(film,lang))===part.hash, '已存原片发生变化，请管理员核对');
+    }
+    for (const lang of [...langs].sort((a,b)=>Number(!!item.parts?.[b]?.restore)-Number(!!item.parts?.[a]?.restore))) {
       const name = lang === 'zh' ? '中文' : '英文';
+      const part=item.parts?.[lang];
+      if(part?.hash && fs.existsSync(rawPath(film,lang))) {
+        step('沿用'+name+'原片');
+        continue;
+      }
+      if(part?.restore)step('只取回'+name+'原片');
       await generate(item, task, (s) => step(name + ' · ' + s), lang);
     }
   }
@@ -310,7 +375,8 @@ async function produce(item, task, step) {
 }
 async function post(item, t, step, user) {
   const dest = account(user, t.group, t.platform);
-  requireIt(JSON.stringify(dest) === JSON.stringify(t.account), '账号已调整，未上传');
+  const group=db.groups.find(g=>g.id===t.group);
+  requireIt(t.binding === binding(group,t.platform) && JSON.stringify(dest) === JSON.stringify(t.account), '账号已调整，未上传');
   requireIt(item.state === 'approved', '成片未确认');
   const english = t.platform === 'yt' && item.plan.puff;
   const input = selectedFile(item, english);
@@ -329,7 +395,7 @@ async function post(item, t, step, user) {
     },
     step,
   );
-  t.receipt = result.receipt || '';
+  t.receipt = workLink(t.platform,result.receipt) ? result.receipt : '';
   if (!t.receipt) {
     t.state = 'unknown';
     step('已提交，待核实作品编号');
@@ -368,7 +434,16 @@ for (const t of db.tasks.filter((t) => t.state === 'running')) {
   t.state = 'unknown';
   t.step = '上次任务中断，请管理员核查';
   const item = db.items.find((i) => i.id === t.item);
-  if (item) item.error = t.step;
+  if (item) {
+    item.error = t.step;
+    if (!item.completed && t.action !== 'post') {
+      item.state='failed';
+      // Older tasks had no per-language checkpoint. Do not infer that no charge occurred.
+      if(item.kind==='puff' && !item.parts)
+        item.parts=Object.fromEntries(languages(item.plan).map(lang=>[lang,{uncertain:true}]));
+    }
+  }
+  persist();
 }
 async function next() {
   if (busy) return;
@@ -389,6 +464,12 @@ async function next() {
     else if (t.action === 'build') await produce(item, t, step);
     else await post(item, t, step, user);
     if (item.completed) void warm(item);
+    if (t.action==='build' && item.completed) {
+      for (const prior of db.tasks.filter(x=>x.item===item.id && x.state==='unknown' && x.action==='build')) {
+        prior.state='done';
+        prior.step='已续作完成';
+      }
+    }
     if (t.state === 'running') {
       t.state = 'done';
       step(t.action === 'post' ? '平台已返回回执' : '制作完成');
@@ -401,8 +482,10 @@ async function next() {
         ? '合成失败，请检查素材、字幕长度及开场'
         : '后台提示 ' + e.message.slice(0, 100);
     item.error = msg;
+    item.feedback = /^第 \d+ 镜(中文|英文)配音超时/.test(msg) ? msg : undefined;
     t.step = msg;
-    t.state = t.action === 'post' || msg.includes('已提交') ? 'unknown' : 'failed';
+    t.state = e.uncertain || msg.includes('已提交') ? 'unknown' : 'failed';
+    if(t.action==='post') t.step=t.state==='unknown'?'提交结果不确定，请管理员核实，勿重复发布':'未点击发布，可排查后重试';
     if (t.action !== 'post') item.state = 'failed';
   } finally {
     persist();
@@ -442,7 +525,10 @@ function adminChange(user, b) {
       ((!patch.dy && !patch.yt) || patch.profile) && Boolean(patch.yt) === Boolean(patch.channel),
       '请完整填写浏览器资料和频道信息',
     );
-    Object.assign(g, patch);
+    requireIt(!db.tasks.some(t=>t.group===g.id && t.action==='post' && t.state==='running'), '账号正在发布，请完成后再修改绑定');
+    patch.dyHome=douyinHome(text(b.dyHome||'',500));
+    requireIt(Boolean(patch.dyHome)===Boolean(patch.dy),'请同时填写抖音昵称及完整主页链接');
+    Object.assign(g, patch, {version:key()});
     persist();
     return {};
   }
@@ -463,6 +549,19 @@ function adminChange(user, b) {
   persist();
   return { code };
 }
+async function inheritAssets(item,copy) {
+  const film=dir(item), id=copy.id;
+  if(item.plan.mode==='dub')copyVoices(film,dir(copy));
+  const chosenTest =
+      item.usedTest && db.items.find((x) => x.id === item.usedTest && x.parent === item.id && x.completed);
+  if (chosenTest && fs.existsSync(outFile(chosenTest))) {
+    await mediaRun('ffmpeg', ['-v','error','-i',outFile(chosenTest),'-frames:v','1','-q:v','2',path.join(dir(copy), id + '.jpg')]);
+    copy.hasFrame=true;
+  } else if (item.hasFrame) {
+    fs.copyFileSync(path.join(film,item.id+'.jpg'), path.join(dir(copy),id+'.jpg'));
+    copy.hasFrame=true;
+  }
+}
 const activeDraft = new Set();
 async function action(user, b) {
   if (['invite', 'group', 'grant', 'record'].includes(b.op)) return adminChange(user, b);
@@ -479,7 +578,7 @@ async function action(user, b) {
       '请等待前面的任务完成',
     );
     const kind=b.op==='draft'?b.mode:'image';
-    requireIt(['image','cards','puff','clip'].includes(kind),'请选择创作类型');
+    requireIt(b.op==='image'||['cards','puff','clip'].includes(kind),'请选择创作类型');
     const topic = text(b.topic, ['puff','cards'].includes(kind) ? 200 : 3000);
     requireIt(topic, '请填写创意');
     const params = normalized(kind, b.params, true);
@@ -617,6 +716,17 @@ async function action(user, b) {
     persist();
     return {};
   }
+  if (b.op === 'resume') {
+    const resume=continuation(item,film);
+    requireIt(resume && !resume.blocked.length && b.confirm===true && b.revision===item.plan.revision &&
+      b.credits===resume.credits && JSON.stringify(b.resume)===JSON.stringify(resume),
+      '续作内容已变，请刷新后核对');
+    requireIt(read(path.join(film,'creator.json')).revision===item.confirmed.revision,'已批准分镜发生变化');
+    requireIt(!resume.credits || !db.balance || db.balanceDirty || db.balance.credits>=resume.credits,'当前点数不足');
+    item.state='making';
+    queue(item,user,'build',{params:item.params,resume});
+    return {id:item.id};
+  }
   if (b.op === 'restore') {
     requireIt(
       !item.completed &&
@@ -642,10 +752,7 @@ async function action(user, b) {
       state: 'draft',
       plan: clip?{...item.plan,revision:key()}:read(path.join(files, id, 'creator.json')),
     };
-    if (item.hasFrame) {
-      fs.copyFileSync(path.join(film, item.id + '.jpg'), path.join(dir(copy), id + '.jpg'));
-      copy.hasFrame = true;
-    }
+    await inheritAssets(item,copy);
     db.items.unshift(copy);
     persist();
     return { id };
@@ -733,31 +840,31 @@ async function action(user, b) {
       copy.prevPlan = basePlan;
       copy.prevPlanFor = copy.plan.revision;
     }
-    const chosenTest =
-      item.usedTest && db.items.find((x) => x.id === item.usedTest && x.parent === item.id && x.completed);
-    if (chosenTest && fs.existsSync(outFile(chosenTest))) {
-      await mediaRun('ffmpeg', [
-        '-v',
-        'error',
-        '-i',
-        outFile(chosenTest),
-        '-frames:v',
-        '1',
-        '-q:v',
-        '2',
-        path.join(dir(copy), id + '.jpg'),
-      ]);
-      copy.hasFrame = true;
-    } else if (item.hasFrame && fs.existsSync(path.join(film, item.id + '.jpg'))) {
-      fs.copyFileSync(path.join(film, item.id + '.jpg'), path.join(dir(copy), id + '.jpg'));
-      copy.hasFrame = true;
-    }
+    await inheritAssets(item,copy);
     db.items.unshift(copy);
     persist();
     return { id, aiRevised: !!revisedPlan, ...(warning ? { warning } : {}) };
   }
   if(['saveStory','inspect','editStory','testFrame','make','reviseStory','undoStory'].includes(b.op)){
     requireIt(item.state==='draft'&&item.plan?.shots&&b.revision===item.plan.revision,'分镜已更新，请刷新后重试');
+  }
+  if(b.op==='autosave'){
+    requireIt(item.state==='draft'&&!item.review&&item.plan?.shots&&b.revision===item.plan.revision,'分镜已更新，暂存未同步');
+    requireIt((item.edits?.[user.id]?.version||'')===b.version,'其他页面有新草稿，请核对后手动保存');
+    const c=b.changes;
+    requireIt(c && JSON.stringify(c).length<=22000 && Array.isArray(c.shots) && c.shots.length>=2 && c.shots.length<=16,'草稿过长');
+    // Allow incomplete fields, but keep the validated plan and approval ticket entirely separate.
+    const strings=(obj,keys)=>Object.fromEntries(keys.map(k=>[k,text(obj[k]??'',1500)]));
+    const fields=strings(c,['title','copy','titleEn','copyEn']);
+    fields.shots=c.shots.map(s=>({
+      ...strings(s,['camera','visual','sound','speaker','zh','en']),
+      duration:Number.isFinite(s.duration)?s.duration:0,
+      enDuration:Number.isFinite(s.enDuration)?s.enDuration:0,
+    }));
+    item.edits??={};
+    const version=key();
+    item.edits[user.id]={version,changes:fields};
+    persist();return {version};
   }
   if(b.op==='saveStory'||b.op==='inspect'){
     const { title, titleEn, copy, copyEn, shots } = b.changes;
@@ -772,6 +879,14 @@ async function action(user, b) {
     syncTestFrame(item);
     item.title=plan.title;
     item.review=b.op==='inspect'?{...reviewStory(item),ticket:key()}:undefined;
+    if(item.review && item.kind!=='cards' && (item.hasFrame || item.character || item.plan.puff)){
+      const current=item.review;
+      const source=item.hasFrame?path.join(film,item.id+'.jpg'):ref;
+      const {width,height}=await sharp(source).metadata().catch(()=>({}));
+      const [w,h]=item.params.ratio.split(':').map(Number);
+      if(!width || !height)current.warnings.push('无法读取参考图，请换图或联系管理员核对。');
+      else if(Math.abs(width*h/(height*w)-1)>.05)current.warnings.push('原参考图 '+width+' × '+height+' 与视频 '+item.params.ratio+' 画幅不同。请检查裁切，建议先试一张同画幅首帧。');
+    }
     persist();return {id:item.id};
   }
   if(b.op==='editStory'){
@@ -829,7 +944,7 @@ async function action(user, b) {
     requireIt(db.tasks.filter((t)=>t.actor===user.id&&['running','waiting'].includes(t.state)).length<3,'请等待前面的任务完成');
     requireIt(item.review&&item.kind!=='cards'&&b.ticket===item.review.ticket&&b.confirm===true,'请先核对分镜');
     const old=db.items.find(x=>x.id===item.testId);
-    requireIt(!old||old.state==='failed'&&!old.restore,'首帧已提交，请勿重复操作');
+    requireIt(!old||old.state==='failed'&&!old.restore&&!db.tasks.some(t=>t.item===old.id&&t.state==='unknown'),'首帧已提交，请勿重复操作');
     const params=normalized('image',{ratio:item.params.ratio,size:'1K',count:1,thinking:'高'});
     const q=quota(db).find(q=>q.name==='1K');
     requireIt(!q.limit||q.used+q.pending<q.limit,'1K 生图额度不足');
@@ -868,12 +983,15 @@ async function action(user, b) {
     if(checked.credits){
       requireIt(!db.balance||db.balanceDirty||db.balance.credits>=checked.credits,'当前点数不足');
     }
+    if(item.kind!=='cards' && !(test&&b.frameChoice==='test') && (item.hasFrame||item.character||item.plan.puff))
+      requireIt(fs.existsSync(item.hasFrame?path.join(film,item.id+'.jpg'):ref),'无法读取参考图，请重新选图');
     if(item.kind!=='clip'){
       applyGate(film,'set',{to:'remix_pending_review'});
       applyGate(film,'approve-a',{by:user.name,note:'网页确认脚本和制作预览'});
     }
     if(test&&b.frameChoice==='test')item.usedTest=test.id;
     item.state='making';
+    if(item.kind==='puff')item.parts={};
     item.confirmed={by:user.id,at:Date.now(),credits:checked.credits,revision:item.plan.revision};
     delete item.review;
     queue(item,user,item.kind==='clip'?'clip':'build',{params:item.params});
@@ -896,14 +1014,17 @@ async function action(user, b) {
     requireIt(item.state === 'approved' && b.confirm === true, '请先确认成片');
     requireIt(b.platform !== 'yt' || typeof b.kids === 'boolean', '请选择儿童受众设置');
     const target = account(user, b.group, b.platform);
-    requireIt(target.name === b.name, '账号已更改，请刷新');
+    const group=db.groups.find(g=>g.id===b.group);
+    requireIt(target.name === b.name && binding(group,b.platform)===b.binding, '账号已更改，请刷新后重新确认');
     requireIt(
       !db.tasks.some(
         (t) =>
           t.item === item.id &&
           t.action === 'post' &&
           t.platform === b.platform &&
-          t.account.name === target.name,
+          t.state !== 'failed' &&
+          (destination(t.account,t.platform) === destination(target,b.platform) ||
+            (b.platform==='dy'&&!t.account.home&&t.account.profile===target.profile)),
       ),
       '该账号已有提交记录，请勿重复发布',
     );
@@ -914,6 +1035,7 @@ async function action(user, b) {
       platform: b.platform,
       group: b.group,
       account: target,
+      binding: b.binding,
       hash: digest(fs.readFileSync(file)),
     });
   } else fail('未知操作');
@@ -928,7 +1050,7 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 const publicAssets = new Map();
-for (const name of ['front.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'review-helpers.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg']) {
+for (const name of ['front.js', 'editor-tools.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'review-helpers.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg']) {
   const file = path.join(ROOT, name === 'ui.css' ? 'studio/creator' : 'studio/remote', name);
   const body = fs.readFileSync(file);
   const contentType = { js: 'text/javascript', css: 'text/css', jpg: 'image/jpeg' }[name.split('.').pop()];
@@ -936,8 +1058,8 @@ for (const name of ['front.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'review
 }
 const version = digest(Buffer.concat([...publicAssets.values()].map((a) => a.body))).slice(0, 16);
 const versioned = (s) =>
-  s.replace(/(front\.js|ops\.js|guide\.js|prompt-guide\.js|review-helpers\.js|parameters\.js|ui\.css|front\.css|sample\.jpg)(?=['"])/g, '$1?v=' + version);
-for (const assetName of ['/front.js', '/guide.js']) {
+  s.replace(/(front\.js|editor-tools\.js|ops\.js|guide\.js|prompt-guide\.js|review-helpers\.js|parameters\.js|ui\.css|front\.css|sample\.jpg)(?=['"])/g, '$1?v=' + version);
+for (const assetName of ['/front.js', '/guide.js','/editor-tools.js']) {
   const asset = publicAssets.get(assetName);
   asset.body = Buffer.from(versioned(asset.body.toString()));
   asset.etag = '"' + digest(asset.body) + '"';
@@ -1084,9 +1206,14 @@ const server = http.createServer(async (req, res) => {
           title: db.items.find((i) => i.id === t.item)?.title,
           platform: t.platform === 'dy' ? '抖音' : 'YouTube',
           status: t.receipt ? '已有回执' : t.step,
+          work:workLink(t.platform,t.receipt),
+          home:t.account.home,
         }))
         .reverse();
+      const group=db.groups.find(g=>g.id==='puff');
+      const homes=group ? ['dy','yt'].filter(k=>group[k]&&homepage(group,k)).map(k=>({name:group[k],platform:k==='dy'?'抖音':'YouTube',home:homepage(group,k)})) : [];
       const data = {
+        homes,
         counts,
         syncedAt: source.syncedAt,
         rows: source[part],

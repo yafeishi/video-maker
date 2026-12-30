@@ -517,3 +517,13 @@ button.note-badge:hover { border-color: var(--acc); background: #2c3128; }
   .director-form { flex-direction: column; align-items: stretch; }
   .track-hint { flex-direction: column; align-items: flex-start; }
 }
+.profile-url {display:block;overflow-wrap:anywhere;font-size:13px;line-height:1.65;text-decoration:underline;text-underline-offset:3px;color:var(--acc);min-width:0}
+.post-record {display:grid;gap:8px;padding:12px;border-radius:12px;background:#191c20;min-width:0}
+.shot-guide {font-size:14px;color:var(--acc)}
+.shot-guide details, .guide-card .guide-group {margin-left:8px;padding:8px 0 6px 15px;border-left:1px solid #455648;position:relative}
+.shot-guide details::before,.guide-card .guide-group::before {content:"";position:absolute;left:0;top:19px;width:10px;height:1px;background:#455648}
+.shot-guide summary,.guide-card summary {cursor:pointer;line-height:1.7}
+.shot-guide .guide-chips,.guide-card .guide-chips {margin-top:8px}
+.guide-card summary .guide-title::before,.guide-group summary strong::before {content:'▸  '}
+.guide-card[open]>summary .guide-title::before,.guide-group[open]>summary strong::before {content:'▾  '}
+details.guide-group {display:block;border-top:0}

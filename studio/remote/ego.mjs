@@ -9,6 +9,7 @@ export function ego(job, progress = () => {}, onGenerated = () => {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.EGO_BIN || 'ego-browser', ['nodejs'], { timeout: 900000 });
     let result;
+    const failure = (message, uncertain) => Object.assign(new Error(message), { uncertain });
     for (const stream of [child.stdout, child.stderr]) {
       let line = '';
       stream.setEncoding('utf8');
@@ -19,7 +20,13 @@ export function ego(job, progress = () => {}, onGenerated = () => {}) {
             current = line.slice(0, at);
           line = line.slice(at + 1);
           if (!current.startsWith('STUDIO_EVENT ')) continue;
-          const msg = JSON.parse(current.slice(13));
+          let msg;
+          try {
+            msg = JSON.parse(current.slice(13));
+          } catch {
+            continue;
+          }
+          if (!msg || typeof msg !== 'object') continue;
           if (msg.progress) progress(msg.progress);
           else if (msg.generated) onGenerated(msg);
           else result = msg;
@@ -27,9 +34,12 @@ export function ego(job, progress = () => {}, onGenerated = () => {}) {
       });
     }
     child.stdin.on('error', () => {});
-    child.on('error', () => reject(new Error('浏览器暂不可用')));
+    // A lost reply after launch is ambiguous. Only explicit pre-click failures are retryable.
+    child.on('error', () => reject(failure('浏览器暂不可用', !!child.pid)));
     child.on('close', () =>
-      result?.ok ? resolve(result) : reject(new Error(result?.error || '后台浏览器未返回结果，请管理员核查')),
+      result?.ok
+        ? resolve(result)
+        : reject(failure(result?.error || '后台浏览器未返回结果，请管理员核查', result?.submitted !== false)),
     );
     child.stdin.end('const job=JSON.parse(Buffer.from("' + input + '","base64").toString());\n' + source);
   });

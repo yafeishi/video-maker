@@ -233,6 +233,17 @@ def main():
     if json.loads((FILM / 'status.json').read_text())['pipeline']['state'] != 'remix_approved':
         sys.exit('请先通过脚本审批 A')
     langs = ['zh', 'en'] if PLAN['puff'] else ['zh']
+    if MODE == 'dub' and any(s.get('enDuration', s['duration']) != s['duration'] for s in PLAN['shots']):
+        sys.exit('固定声线共用底片，每镜中英文时长必须相同')
+    if '--check-voices' in sys.argv:
+        if MODE != 'dub':
+            sys.exit('仅固定配音可提前校验')
+        with tempfile.TemporaryDirectory(dir=FILM) as d:
+            for lang in langs:
+                for i, file in enumerate(voices(Path(d), lang)):
+                    if audio_length(file) > PLAN['shots'][i]['duration'] + .05:
+                        sys.exit(f'VOICE_TOO_LONG {lang} {i + 1}')
+        return
     sources = {}
     if MODE != 'cards':
         for lang in langs:

@@ -31,24 +31,44 @@ export function showGuide({ app, h, insert, toast }) {
         const groupsHtml = sec.groups
           .map(
             (g) =>
-              '<details class="guide-group" '+(allOpen||query?'open':'')+'>' +
-              '<summary class="guide-group-head"><strong>' + h(g.name) + '</strong><small>' + h(g.desc) + '</small></summary>' +
-              '<div class="guide-chips">' + g.items.map(chip).join('') + '</div>' +
+              '<details class="guide-group" ' +
+              (allOpen || query ? 'open' : '') +
+              '>' +
+              '<summary class="guide-group-head"><strong>' +
+              h(g.name) +
+              '</strong><small>' +
+              h(g.desc) +
+              '</small></summary>' +
+              '<div class="guide-chips">' +
+              g.items.map(chip).join('') +
+              '</div>' +
               '</details>',
           )
           .join('');
         return (
-          '<details class="panel guide-card" ' + (allOpen || query ? 'open' : '') + '>' +
-          '<summary><span class="guide-title">' + h(sec.title) + '</span><small>' + h(sec.subtitle) + '</small></summary>' +
-          '<div class="stack guide-groups">' + groupsHtml + '</div>' +
+          '<details class="panel guide-card" ' +
+          (allOpen || query ? 'open' : '') +
+          '>' +
+          '<summary><span class="guide-title">' +
+          h(sec.title) +
+          '</span><small>' +
+          h(sec.subtitle) +
+          '</small></summary>' +
+          '<div class="stack guide-groups">' +
+          groupsHtml +
+          '</div>' +
           '</details>'
         );
       })
       .join('');
     return (
       '<section class="stack">' +
-      '<div class="spread"><div><h2>' + h(GUIDE_META.imageSource) + '</h2><small>四大分支 · 点击任意词条可直接加入创意框</small></div></div>' +
-      '<div class="guide-grid">' + cards + '</div>' +
+      '<div class="spread"><div><h2>' +
+      h(GUIDE_META.imageSource) +
+      '</h2><small>四大分支 · 点击任意词条可直接加入创意框</small></div></div>' +
+      '<div class="guide-grid">' +
+      cards +
+      '</div>' +
       '</section>'
     );
   }
@@ -63,16 +83,28 @@ export function showGuide({ app, h, insert, toast }) {
     const html = cards
       .map(
         (sec) =>
-          '<details class="panel guide-card" '+(allOpen||query?'open':'')+'>' +
-          '<summary><strong class="guide-title">' + h(sec.title) + '</strong><small>' + h(sec.desc) + '</small></summary>' +
-          '<div class="guide-chips">' + sec.items.map(chip).join('') + '</div>' +
+          '<details class="panel guide-card" ' +
+          (allOpen || query ? 'open' : '') +
+          '>' +
+          '<summary><strong class="guide-title">' +
+          h(sec.title) +
+          '</strong><small>' +
+          h(sec.desc) +
+          '</small></summary>' +
+          '<div class="guide-chips">' +
+          sec.items.map(chip).join('') +
+          '</div>' +
           '</details>',
       )
       .join('');
     return (
       '<section class="stack">' +
-      '<div class="spread"><div><h2>视频提示词维度</h2><small>' + h(GUIDE_META.videoSource) + '</small></div></div>' +
-      '<div class="guide-grid">' + html + '</div>' +
+      '<div class="spread"><div><h2>视频提示词维度</h2><small>' +
+      h(GUIDE_META.videoSource) +
+      '</small></div></div>' +
+      '<div class="guide-grid">' +
+      html +
+      '</div>' +
       '</section>'
     );
   }
@@ -88,15 +120,23 @@ export function showGuide({ app, h, insert, toast }) {
       .map(
         (tip) =>
           '<div class="panel stack guide-card">' +
-          '<div><strong class="guide-title">' + h(tip.title) + '</strong><p class="hint">' + h(tip.desc) + '</p></div>' +
-          '<div class="guide-chips">' + tip.examples.map(chip).join('') + '</div>' +
+          '<div><strong class="guide-title">' +
+          h(tip.title) +
+          '</strong><p class="hint">' +
+          h(tip.desc) +
+          '</p></div>' +
+          '<div class="guide-chips">' +
+          tip.examples.map(chip).join('') +
+          '</div>' +
           '</div>',
       )
       .join('');
     return (
       '<section class="stack">' +
       '<div class="spread"><div><h2>调图怎么写更稳</h2><small>在已完成图片页点「调整图片」，一句话精准微调</small></div></div>' +
-      '<div class="guide-grid">' + html + '</div>' +
+      '<div class="guide-grid">' +
+      html +
+      '</div>' +
       '</section>'
     );
   }
@@ -118,17 +158,25 @@ export function showGuide({ app, h, insert, toast }) {
   app.innerHTML =
     '<section class="stack" id="guide-page">' +
     '<div class="spread">' +
-    '<div><h1>' + h(GUIDE_META.title) + '</h1><p class="hint">' + h(GUIDE_META.summary) + '</p></div>' +
+    '<div><h1>' +
+    h(GUIDE_META.title) +
+    '</h1><p class="hint">' +
+    h(GUIDE_META.summary) +
+    '</p></div>' +
     '<a class="btn primary" href="#">去创作台 →</a>' +
     '</div>' +
     '<div class="panel guide-toolbar">' +
-    '<input type="search" id="guide-search" placeholder="搜索维度或词条，如 逆光、85mm、浅景深、缓推、比熊…" aria-label="搜索提示词手册" value="' + h(query) + '">' +
+    '<input type="search" id="guide-search" placeholder="搜索维度或词条，如 逆光、85mm、浅景深、缓推、比熊…" aria-label="搜索提示词手册" value="' +
+    h(query) +
+    '">' +
     '<div class="row guide-filters">' +
     '<button type="button" class="small selected" data-gfilter="all">全部</button>' +
     '<button type="button" class="small" data-gfilter="image">图片四维</button>' +
     '<button type="button" class="small" data-gfilter="video">视频动态</button>' +
     '<button type="button" class="small" data-gfilter="edit">调图速查</button>' +
-    '<button type="button" class="quiet small" data-gtoggle="toggle">' + (allOpen ? '折叠全部' : '展开全部') + '</button>' +
+    '<button type="button" class="quiet small" data-gtoggle="toggle">' +
+    (allOpen ? '折叠全部' : '展开全部') +
+    '</button>' +
     '</div>' +
     '</div>' +
     '<div id="guide-root" class="stack"></div>' +

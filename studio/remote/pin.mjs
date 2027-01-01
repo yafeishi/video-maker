@@ -5,12 +5,16 @@ export const isPin = (code) => /^[0-9]{4}$/.test(code);
 // Keep the installation key separate from studio.json. Never expose a PIN verifier in /data.
 export function pinVerifier(code, secret) {
   if (!isPin(code) || secret?.length !== 32) throw new Error('登录码或本机密钥无效');
-  return createHmac('sha256', secret).update('studio-pin-v1:' + code).digest('hex');
+  return createHmac('sha256', secret)
+    .update('studio-pin-v1:' + code)
+    .digest('hex');
 }
 
 export function checkPin(db, code, secret, ip, now = Date.now()) {
   const windowMs = 15 * 60 * 1000;
-  const source = createHmac('sha256', secret).update('source:' + ip).digest('hex');
+  const source = createHmac('sha256', secret)
+    .update('source:' + ip)
+    .digest('hex');
   const recent = (db.pinFailures || []).filter((attempt) => attempt.at > now - windowMs);
   // Shared ceiling also covers attempts spread across multiple addresses.
   const sameSource = recent.filter((attempt) => attempt.source === source);

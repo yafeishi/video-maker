@@ -1,3 +1,4 @@
+import { normalizeDurations, validShotCount } from './timing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -50,8 +51,7 @@ export function validate(data) {
   const titleEn = c.puff ? field(data.titleEn, 90, '英文标题') : '';
   const copy = field(data.copy, 700, '发布文案');
   const copyEn = c.puff ? field(data.copyEn, 700, '英文文案') : '';
-  if (!Array.isArray(data.shots) || data.shots.length < 2 || data.shots.length > 16)
-    throw new Error('需要 2–16 段分镜');
+  if (!validShotCount(data.shots, c.seconds)) throw new Error('需要 2–16 段分镜');
   const shots = data.shots.map((s, i) => {
     const speaker = c.puff ? s.speaker : '旁白';
     if (c.puff && !['泡芙', '爸爸'].includes(speaker)) throw new Error('请选择说话角色');
@@ -65,9 +65,18 @@ export function validate(data) {
     const enDuration = c.puff ? (s.enDuration ?? duration) : duration;
     if (!Number.isFinite(enDuration) || enDuration < 0.5 || enDuration > 20)
       throw new Error('英文每段时长应在 0.5–20 秒之间');
-    if (c.mode === 'dub' && enDuration !== duration) throw new Error('固定声线共用底片，每镜中英文时长必须相同');
-    return { speaker, duration, enDuration, zh, en,
-      camera:field(s.camera||'',80,'景别和运镜',false),sound:field(s.sound||'',100,'声音',false),visual: field(s.visual, 300, '画面指令') };
+    if (c.mode === 'dub' && enDuration !== duration)
+      throw new Error('固定声线共用底片，每镜中英文时长必须相同');
+    return {
+      speaker,
+      duration,
+      enDuration,
+      zh,
+      en,
+      camera: field(s.camera || '', 80, '景别和运镜', false),
+      sound: field(s.sound || '', 100, '声音', false),
+      visual: field(s.visual, 300, '画面指令'),
+    };
   });
   if (c.puff && !shots.some((s) => s.speaker === '泡芙')) throw new Error('两版都必须有泡芙本人说出的台词');
   if (c.puff && shots[0].speaker !== '爸爸') throw new Error('泡芙日更开场请让爸爸先开口');
@@ -116,18 +125,12 @@ ${format} 整片 ${c.seconds} 秒，正好 ${count} 段，duration 为秒数。�
     throw new Error('模型返回格式错误，请重新生成或手写');
   }
   if (!Array.isArray(doc?.shots) || !doc.shots.length) throw new Error('未返回分镜');
-  // 模型建议的时长按目标总长等比归一，保留十分之一秒。
-  const weights = doc.shots.map((s) => (Number(s.duration) > 0 ? Number(s.duration) : 1));
-  const total = weights.reduce((a, b) => a + b);
-  let position = 0,
-    sum = 0;
-  doc.shots.forEach((s, i) => {
-    sum += weights[i];
-    const end = Math.round((c.seconds * 10 * sum) / total);
-    s.duration = (end - position) / 10;
-    if (c.mode === 'dub') s.enDuration=s.duration;
-    position = end;
-  });
+  if (!validShotCount(doc.shots, c.seconds)) throw Error('分镜数量与时长不符');
+  normalizeDurations(doc.shots, c.seconds, 'duration');
+  for (const shot of doc.shots) {
+    if (c.mode === 'dub' || shot.enDuration == null) shot.enDuration = shot.duration;
+  }
+  if (c.mode === 'sync') normalizeDurations(doc.shots, c.seconds, 'enDuration');
   return validate({ ...doc, ...c });
 }
 
@@ -136,7 +139,7 @@ export function write(file, data) {
   fs.writeFileSync(file + '.tmp', typeof data === 'string' ? data : JSON.stringify(data, null, 2) + '\n');
   fs.renameSync(file + '.tmp', file);
 }
-export function savePlan(root, dir, input, films = path.join(root, 'films')) {
+export function savePlan(root, dir, input, films = path.join(root, 'films'), watermark) {
   const plan = validate(input);
   const fresh = !dir;
   if (fresh) dir = path.join(films, (plan.puff ? 'puff-' : 'short-') + randomUUID().slice(0, 12));
@@ -147,7 +150,9 @@ export function savePlan(root, dir, input, films = path.join(root, 'films')) {
   const status = fresh ? {} : read(file('status.json'));
   if (status.pipeline && !['remix_rejected', 'benchmark_ready'].includes(status.pipeline.state))
     throw new Error('送审后请先退回修改');
+  const previous = !fresh && fs.existsSync(file('brief.json')) ? read(file('brief.json')) : {};
   const brief = normalizeBrief({
+    watermark: previous.watermark ?? watermark,
     line: plan.puff ? '泡芙' : '科普',
     topic: plan.topic,
     aspect: '9:16',

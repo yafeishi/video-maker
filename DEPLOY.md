@@ -1,45 +1,15 @@
-# video-maker 云电脑部署说明
+# 创作间部署边界
 
-Path: `/workspace/video-maker`
+| 入口 | 监听地址 | 访问范围 |
+|---|---|---|
+| `npm run studio:remote` | `127.0.0.1:19440` | 允许通过 HTTPS 反向代理访问，使用个人登录码 |
+| `npm run studio` | `127.0.0.1:4400` | 仅本机开发，包含源码、素材和本地任务接口，没有用户鉴权 |
 
-## 当前地址
+公网域名只转发到远程创作间。不要代理 4400 或为它配置隧道。旧开发隧道如已停用，请勿按历史部署说明重启。保留旧域名时应在域名管理端配置受保护的入口或重定向。
 
-| 类型 | URL |
-|------|-----|
-| **公网 HTTPS（固定）** | https://video.danghb.cn |
-| 本机 | http://127.0.0.1:4400 |
-| 监听 | `0.0.0.0:4400`（`STUDIO_HOST` / `STUDIO_PORT`） |
+## 生产配置
 
-公网经 Cloudflare **命名隧道** `video-workbench`（id `ced49ad4-e91e-4a31-83a7-8b4c2bce0055`），主机名 `video.danghb.cn`。配置：`/home/box/.cloudflared/config.yml`。
-
-## 进程
-
-- studio: `logs/studio.pid`，端口 **4400**
-- named cloudflared: `logs/cloudflared-named.pid`，日志 `logs/cloudflared-named.log`
-
-## 启动 studio（重启后）
-
-```bash
-cd /workspace/video-maker && STUDIO_HOST=0.0.0.0 STUDIO_PORT=4400 setsid nohup node studio/server.mjs >> logs/studio.log 2>&1 < /dev/null & echo $! > logs/studio.pid
-```
-
-## 重启命名隧道
-
-沙箱 DNS 会把 `*.argotunnel.com` 指到假 IP `198.18.0.1`，导致 connector 起不来（公网 530 / CF 1033）。重启前先把边缘 IP 钉进 `/etc/hosts`，并用 `http2`：
-
-```sh
-# 若 hosts 尚无钉住（DoH 可再核真实 IP）
-grep -q 'region1.v2.argotunnel.com' /etc/hosts || sudo tee -a /etc/hosts >/dev/null <<'EOF'
-198.41.192.37 region1.v2.argotunnel.com
-198.41.200.53 region2.v2.argotunnel.com
-198.41.192.77 cfd-features.argotunnel.com
-EOF
-
-kill "$(cat /workspace/video-maker/logs/cloudflared-named.pid 2>/dev/null)" 2>/dev/null || pkill -f 'cloudflared tunnel .* run video-workbench' || true
-nohup /home/box/.local/bin/cloudflared tunnel --config /home/box/.cloudflared/config.yml --no-autoupdate --protocol http2 run video-workbench \
-  >> /workspace/video-maker/logs/cloudflared-named.log 2>&1 &
-echo $! > /workspace/video-maker/logs/cloudflared-named.pid
-sleep 5
-curl -s -o /dev/null -w 'https %{http_code}\n' https://video.danghb.cn/
-```
-
+1. 按[创作间部署与使用](docs/creator-studio.md)准备依赖和独立的私有数据目录。将登录码、身份绑定、运营记录、平台会话及隧道配置保留在仓库外。
+2. 设置 `STUDIO_ORIGIN` 为实际 HTTPS 来源，不带末尾斜线。仅在本机可信代理会覆盖来访者提供的同名头时设置 `STUDIO_CLIENT_IP_HEADER`。例如使用 Cloudflare Tunnel 时可设为 `CF-Connecting-IP`。缺省或无效时按直连地址限流。不要传入多地址列表。
+3. 只运行一个远程服务实例。升级前备份私有目录并确认没有等待中或执行中的任务。不要同时运行两个写入相同数据目录的实例。
+4. 验收时确认匿名首页仅显示登录页，匿名请求 `/data` 返回 401，开发接口及仓库源码不能通过公网访问。用测试账号验证作品隔离，无需生成或发布。

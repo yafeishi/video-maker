@@ -63,17 +63,22 @@ export function formatAnnotationsPrompt(annotations) {
   if (!Array.isArray(annotations) || !annotations.length) return '';
   return annotations
     .map((a, idx) => {
-      const head = [trackLabel(a.track || a.lang), formatTimestamp(a.time), a.shotLabel || (a.shot ? '镜头 ' + String(a.shot).padStart(2, '0') : '')]
+      const head = [
+        trackLabel(a.track || a.lang),
+        formatTimestamp(a.time),
+        a.shotLabel || (a.shot ? '镜头 ' + String(a.shot).padStart(2, '0') : ''),
+      ]
         .filter(Boolean)
         .join(' · ');
       const tags = Array.isArray(a.tags) && a.tags.length ? a.tags.join('、') : '';
       const detail = [tags, a.note].filter(Boolean).join('：');
-      return (idx + 1) + '. [' + head + '] ' + detail;
+      return idx + 1 + '. [' + head + '] ' + detail;
     })
     .join('\n');
 }
 
-const GEN_VETO_RE = /(泡芙|比熊|小狗|小猫|宠物|萌宠|真人|表情|情绪|特写|空镜|航拍|慢动作|推镜|拉镜|摇镜|跟拍|运镜|实拍|电影感|光影|日落|雨夜|街头|风景|动物|滚动|奔跑|转头|微笑|流泪|厨房|海边|森林|雪地|动画角色|赛博朋克)/i;
+const GEN_VETO_RE =
+  /(泡芙|比熊|小狗|小猫|宠物|萌宠|真人|表情|情绪|特写|空镜|航拍|慢动作|推镜|拉镜|摇镜|跟拍|运镜|实拍|电影感|光影|日落|雨夜|街头|风景|动物|滚动|奔跑|转头|微笑|流泪|厨房|海边|森林|雪地|动画角色|赛博朋克)/i;
 const KNOWLEDGE_PATTERNS = [
   /(教程|攻略|指南|步骤|避坑|实操|入门|手把手)/i,
   /(盘点|清单|排行榜|合集|总结|复盘|拆解|解读)/i,

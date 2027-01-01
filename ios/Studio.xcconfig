@@ -18,3 +18,5 @@ INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPo
 INFOPLIST_KEY_NSPhotoLibraryUsageDescription = 选取你指定的图片作为参考图或视频首帧。
 INFOPLIST_KEY_NSCameraUsageDescription = 拍摄参考图或视频首帧。
 ALWAYS_SEARCH_USER_PATHS = NO
+INFOPLIST_FILE = Info.plist
+STUDIO_HOST_NAME = studio.danghb.cn

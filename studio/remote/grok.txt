@@ -1,4 +1,10 @@
 // Runs inside ego-browser. The site gets the approved prompt and optional image only.
+const ui = {
+  usage: 'loc=role:button[name="使用量"]',
+  settings: 'loc=role:menuitem[name="设置"]',
+  weekly: /每周 (SuperGrok(?: Heavy)?) 限额\s*(\d+)%\s*已使用\s*重置([^\n]+)/,
+  generated: '[role=log] [role=group][aria-label="已生成的图像"] button img',
+};
 const signal = (data) => console.log('STUDIO_EVENT ' + JSON.stringify(data));
 const stage = (progress) => signal({ progress });
 const ensure = (value, reason) => {
@@ -70,9 +76,9 @@ async function openHome() {
 async function inspectUsage() {
   last = '核对 Grok 订阅用量';
   await click(account);
-  await click('loc=role:menuitem[name="设置"]');
-  await p.waitForSelector('loc=role:button[name="使用量"]');
-  await click('loc=role:button[name="使用量"]');
+  await click(ui.settings);
+  await p.waitForSelector(ui.usage);
+  await click(ui.usage);
   await p.waitForFunction(
     () =>
       [...document.querySelectorAll('[role=dialog]')].some(
@@ -86,7 +92,7 @@ async function inspectUsage() {
       [...document.querySelectorAll('[role=dialog]')].find((d) => d.innerText.includes('额外使用积分'))
         .innerText,
   );
-  const match = value.match(/每周 (SuperGrok(?: Heavy)?) 限额\s*(\d+)%\s*已使用\s*重置([^\n]+)/);
+  const match = value.match(ui.weekly);
   ensure(match && Number(match[2]) <= 100, '无法读取 Grok 订阅用量');
   const included =
     /额外使用积分\s*余额[:：]\s*\$0\.00(?:\s|$)/.test(value) &&
@@ -218,7 +224,7 @@ async function downloadImages(ids) {
 }
 
 async function collectImages(actual) {
-  const selector = '[role=log] [role=group][aria-label="已生成的图像"] button img';
+  const selector = ui.generated;
   await p.waitForFunction(
     ({ selector, count }) => {
       const tiles = [...document.querySelectorAll(selector)];

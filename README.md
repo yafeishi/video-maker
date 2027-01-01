@@ -6,6 +6,15 @@
 - **iPhone**　Safari 可添加到主屏幕。SwiftUI 原生工程、模拟器测试和签名步骤见 [iPhone 使用与开发](ios/README.md)。
 - **本地制作工具**　`npm run studio` 保留模板、素材导入和逐帧渲染，仅供本机。不要将此端口接入公网。原有对标工作流见 [二创流程](docs/ops-remix-pipeline.md)。
 
+## 代码入口
+
+| 使用场景 | 代码位置 | 边界 |
+| --- | --- | --- |
+| 远程创作与审片 |  studio/remote、ios | 统一登录、作品权限和生成、发布确认 |
+| 本地模板与逐帧预览 | studio/server.mjs | 仅本机回环访问 |
+| 共用分镜与成片 | studio/creator | 计划、时长校验和合成，供两套工作台调用 |
+| 渲染及图文转换 | core/render、core/article | 按需调用，发布需单独确认 |
+
 ## 本地模板与渲染
 
 用代码导演和渲染短片。每部片是一个网页：`render(t)` 画出第 t 秒的画面，无头 Chrome 逐帧截图；配音、配乐、拟音、字幕都跟着同一条时间线，最后 ffmpeg 出片。附一个浏览器里的**工作台**：选片、实时预览、拖时间轴、一键渲染、看日志、播成片。
@@ -82,7 +91,7 @@ sh films/my-footage/build.sh                   # raw 空着会先生成色块小
 node core/edit/run.mjs films/my-footage ingest shots frames   # 只检测到抽帧，停下来给 Bot
 ```
 
-Bot 看 `edit/frames/`，把 `edit/beats.json`、需要的话还有 `edit/timeline.json` 和 `lines.json` 的 `source` 写成 `"bot"`，再跑 `voice assemble copy check`。标成 bot / human 的文件不会被下次构建覆盖。竖屏以后改 `film.json` 的宽高即可走同一条缩放，安全区还没做。交接细节见 [docs/footage.md](docs/footage.md)。
+Bot 看 `edit/frames/`，把 `edit/beats.json`、需要的话还有 `edit/timeline.json` 和 `lines.json` 的 `source` 写成 `"bot"`，再跑 `voice assemble copy check`。标成 bot / human 的文件不会被下次构建覆盖。竖屏素材片自动启用安全区（上 12%、下 14%、左右各 5%），自动构图未识别人脸时缩放补边。交接细节见 [docs/footage.md](docs/footage.md)。
 
 工作台里选中素材片，会多一个「素材」页：镜头、抽帧、时间线和组装。代码片的预览、逐帧渲染不受影响。
 

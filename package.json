@@ -9,11 +9,20 @@
     "test": "node --test",
     "studio:remote": "node studio/remote/server.mjs",
     "studio": "node studio/server.mjs",
-    "new": "sh tools/new-film.sh"
+    "new": "sh tools/new-film.sh",
+    "lint": "eslint studio/remote studio/creator/plan.mjs studio/creator/timing.mjs studio/local-task.mjs core/render && node --input-type=module --check < studio/remote/driver.txt && node --input-type=module --check < studio/remote/grok.txt",
+    "format": "prettier --write \"studio/remote/*.{js,mjs}\" \"studio/creator/{plan,timing}.mjs\" studio/local-task.mjs \"core/render/{encode,encode.test,page,serve,video}.mjs\" eslint.config.mjs",
+    "format:check": "prettier --check \"studio/remote/*.{js,mjs}\" \"studio/creator/{plan,timing}.mjs\" studio/local-task.mjs \"core/render/{encode,encode.test,page,serve,video}.mjs\" eslint.config.mjs",
+    "studio:inspect": "node studio/remote/inspect.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.63.0",
     "sharp": "^0.34.5",
     "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
+    "prettier": "3.10.3"
   }
 }

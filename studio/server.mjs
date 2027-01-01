@@ -12,6 +12,7 @@ import { catalog, defaultOwner, defaultStatus, gateOf, normalizeBrief, normalize
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2), opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
 const PORT = +opt('--port', process.env.STUDIO_PORT || 4400), HOST = opt('--host', process.env.STUDIO_HOST || '127.0.0.1');
+if (!['localhost','127.0.0.1','::1'].includes(HOST)) throw Error('本地工作台只能监听回环地址，远程访问请使用 studio:remote');
 const PY = fs.existsSync(path.join(ROOT, '.venv/bin/python')) ? path.join(ROOT, '.venv/bin/python') : 'python3';
 const KINDS = { templates: 'template', films: 'film' };
 const STEPS = ['fonts', 'voice', 'events', 'srt', 'audio', 'video', 'mux', 'poster', 'copy', 'check'];
@@ -231,16 +232,14 @@ function taskCommand(dir, task, a = {}) {
     case 'still': return ['node', [path.join(ROOT, 'core/render/still.mjs'), dir, num(a.t).toFixed(2)]];
     case 'sheet': {
       const step = Math.max(.25, num(a.step || 2)), dur = num(a.dur || 60);
-      const sh = `set -e; rm -f "${dir}"/stills/sheet_*.jpg; node "${ROOT}/core/render/still.mjs" "${dir}" --range 0:${Math.max(0, dur - .05).toFixed(2)}:${step} --prefix sheet_ --out "${dir}/stills/sheet_tmp"; ` +
-        `cd "${dir}/stills/sheet_tmp" && "${PY}" "${ROOT}/core/render/sheet.py" "../sheet_${Date.now()}.jpg" $(ls *.jpg | sort -V) --cols 5 --w 384; cd "${dir}"; rm -rf "${dir}/stills/sheet_tmp"`;
-      return ['sh', ['-c', sh]];
+      return [process.execPath, [path.join(ROOT,'studio/local-task.mjs'), 'sheet', dir, PY, String(step), String(dur)]];
     }
     case 'copy': return ['node', [path.join(ROOT, 'core/publish/copy.mjs'), dir]];
     case 'edit': {
       const steps = (a.steps || []).filter(s => EDIT_STEPS.includes(s));
       return ['node', [path.join(ROOT, 'core/edit/run.mjs'), dir, ...steps]];
     }
-    case 'asr': return ['sh', ['-c', `"${PY}" "${ROOT}/core/tts/asr_check.py" "${dir}/lines.json" "${dir}/voices" && "${PY}" "${ROOT}/core/tts/asr_mix.py" "${dir}/out/mix.wav" "${dir}/events.json"`]];
+    case 'asr': return [process.execPath, [path.join(ROOT,'studio/local-task.mjs'), 'asr', dir, PY]];
     default: throw new Error('未知任务 ' + task);
   }
 }
@@ -311,6 +310,13 @@ async function body(req) {
 }
 
 async function api(req, res, u) {
+  const host = req.headers.host;
+  const local = ['localhost','127.0.0.1','[::1]'].some(h => host === h + ':' + req.socket.localPort || (req.socket.localPort === 80 && host === h));
+  if (!local || req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.headers.forwarded ||
+      (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== 'http://' + host)) {
+    json(res, 403, {error:'仅允许从本机工作台访问'});
+    return true;
+  }
   if (u === '/' || u === '/index.html') { sendFile(req, res, ROOT, '/studio/creator/index.html'); return true; }
   if (u === '/studio' || u === '/studio/') { sendFile(req, res, ROOT, '/studio/index.html'); return true; }
   if (!u.startsWith('/api/')) {
@@ -319,8 +325,6 @@ async function api(req, res, u) {
   }
   const q = new URL(req.url, 'http://x').searchParams;
   try {
-    if (req.method === 'POST' && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)
-      return json(res, 403, { error: '请从工作台提交' }), true;
     if (u.startsWith('/api/creator/')) {
       await creatorAPI(req, res, u, {root: ROOT, filmDir, body, json, idle});
       return true;
@@ -398,6 +402,6 @@ async function api(req, res, u) {
 }
 
 const { port } = await serve(ROOT, PORT, HOST, api);
-console.log(`视频工作台 → http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${port}`);
+console.log(`视频工作台 → http://${HOST === '::1' ? '[::1]' : HOST}:${port}`);
 const bye = () => { for (const j of jobs.values()) if (j.status === 'running') try { process.kill(-j.proc.pid, 'SIGTERM'); } catch { } process.exit(0); };
 process.on('SIGINT', bye); process.on('SIGTERM', bye);

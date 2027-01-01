@@ -1,5 +1,18 @@
 import Foundation
 
+enum StudioSite {
+  static let origin: URL = {
+    #if os(iOS)
+      guard let host = Bundle.main.object(forInfoDictionaryKey: "StudioHost") as? String,
+        !host.isEmpty, host.range(of: "^[a-zA-Z0-9.-]+$", options: .regularExpression) != nil
+      else { preconditionFailure("Invalid STUDIO_HOST_NAME") }
+    #else
+      let host = "studio.test"
+    #endif
+    return URL(string: "https://" + host)!
+  }()
+}
+
 struct Dashboard: Decodable {
   struct Member: Decodable {
     var id, name: String
@@ -95,7 +108,7 @@ struct Editor: Identifiable {
     self.creation = mode
   }
   var url: URL {
-    var parts = URLComponents(string: "https://studio.danghb.cn/")!
+    var parts = URLComponents(url: StudioSite.origin.appendingPathComponent(""), resolvingAgainstBaseURL: false)!
     if !page.isEmpty { parts.fragment = page }
     if let creation { parts.queryItems = [URLQueryItem(name: "create", value: creation.rawValue)] }
     return parts.url!

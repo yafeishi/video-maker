@@ -1,5 +1,16 @@
 // ego-browser nodejs. 'job' is supplied as base64 data by ego.mjs.
 // Never execute model-generated JavaScript, shell, or arbitrary navigation.
+const ui = {
+  flowNew: 'button:has-text("新建项目")',
+  flowSettings: 'button[aria-label="设置触发器"]',
+  flowCredits: /([\d,]+) 个 Google Flow 点数/,
+  flowCost: /生成将消耗[\s\S]{0,420}?([0-9]+) 个点数/,
+  flowSubmit: 'button[aria-label="开始生成"]',
+  dyUpload: 'input[type=file][accept*="video"]',
+  dyAI: 'text=内容由AI生成',
+  ytUpload: 'loc=role:button[name="上传视频"]',
+  ytFinish: '#done-button',
+};
 const signal = (data) => console.log('STUDIO_EVENT ' + JSON.stringify(data));
 const stage = (progress) => signal({ progress });
 let task,
@@ -122,31 +133,31 @@ async function flow() {
   }
   last = '检查创作账号';
   await page.goto('https://flow.google.com/');
-  await page.waitForSelector('button:has-text("新建项目")', { timeout: 20000 });
+  await page.waitForSelector(ui.flowNew, { timeout: 20000 });
   if (job.type === 'quota') {
     last = '读取项目入口';
     await wait(() => document.querySelector('a[href*="/project/"]'));
     await click('a[href*="/project/"] >> nth=0');
     last = '读取点数面板';
-    await page.waitForSelector('button[aria-label="设置触发器"]');
+    await page.waitForSelector(ui.flowSettings);
     await click('loc=role:button[name="账号详情"]');
     await wait(() => /个 Google Flow 点数/.test(document.body.innerText));
     const text = await page.evaluate(() => document.body.innerText);
     const plan = text.match(/(?:^|\n)(PRO|PLUS|ULTRA)(?:\n|$)/i)?.[1]?.toUpperCase();
-    const credits = Number(text.match(/([\d,]+) 个 Google Flow 点数/)?.[1].replaceAll(',', ''));
+    const credits = Number(text.match(ui.flowCredits)?.[1].replaceAll(',', ''));
     const reset = text.match(/重置时间：([^\n]+)/)?.[1];
     check(plan && Number.isFinite(credits), '无法读取额度');
     return { plan, credits, reset };
   }
   if (job.inspectOnly) return {};
   stage('准备画面');
-  await click('button:has-text("新建项目")');
-  await page.waitForSelector('button[aria-label="设置触发器"]', { timeout: 25000 });
+  await click(ui.flowNew);
+  await page.waitForSelector(ui.flowSettings, { timeout: 25000 });
   check(/^https:\/\/flow\.google\.com\/project\//.test(await page.url()), '创作空间打开失败');
   const video = job.type === 'video',
     opts = job.params;
   last = '检查生成设置';
-  const settings = 'button[aria-label="设置触发器"]';
+  const settings = ui.flowSettings;
   const model = 'button[aria-label="选择模型系列"]';
   await click(settings);
   await radio(video ? '视频' : '图片');
@@ -197,11 +208,11 @@ async function flow() {
   // Re-open after attachment and prompt edits: Flow may have switched model or aspect.
   await click(settings);
   const confirm = await snap();
-  const actual = await page.evaluate((video) => {
+  const actual = await page.evaluate(({video, settings}) => {
     const values = [...document.querySelectorAll('[role=radio][aria-checked=true]')].flatMap((x) =>
       x.innerText.split('\n'),
     );
-    const trigger = document.querySelector('button[aria-label="设置触发器"]').innerText;
+    const trigger = document.querySelector(settings).innerText;
     const find = (re) => values.find((x) => re.test(x));
     const model = document
       .querySelector('button[aria-label="选择模型系列"]')
@@ -222,9 +233,9 @@ async function flow() {
       result.seconds = Number(trigger.match(/(\d+) 秒/)?.[1]);
     } else result.thinking = find(/^(高|中|低)$/);
     return result;
-  }, video);
+  }, {video,settings});
   for (const [k, v] of Object.entries(opts)) check(actual[k] === v, 'Flow 选项未生效 ' + k + '，已停止提交');
-  const cost = Number(confirm.match(/生成将消耗[\s\S]{0,420}?([0-9]+) 个点数/)?.[1]);
+  const cost = Number(confirm.match(ui.flowCost)?.[1]);
   check(Number.isFinite(cost) && cost <= job.limit, '点数与预计不一致，请管理员核对');
   await page.keyboard.press('Escape');
   check((await snap()).includes('spark_off'), '请关闭 Flow 智能体');
@@ -257,7 +268,7 @@ async function flow() {
   stage(video ? '正在制作视频' : '正在绘制图片');
   last = '等待生成完成';
   submitted = true; // A timed-out click may still have reached Flow.
-  await click('button[aria-label="开始生成"]');
+  await click(ui.flowSubmit);
   let ids;
   if (video) {
     await wait(
@@ -316,7 +327,7 @@ async function douyin() {
     14000,
   );
   await page.goto('https://creator.douyin.com/creator-micro/content/upload');
-  const upload = 'input[type=file][accept*="video"]';
+  const upload = ui.dyUpload;
   await wait((s) => document.querySelector(s), upload);
   if (job.inspectOnly) return {};
   last = '上传抖音成片';
@@ -329,7 +340,7 @@ async function douyin() {
   // Fail closed if the AI declaration is missing or the interface changes.
   const ai = 'text=作者声明';
   await click(ai);
-  await click('text=内容由AI生成');
+  await click(ui.dyAI);
   if ((await snap()).includes('text "确定"')) await click('text="确定"');
   await wait(
     () =>
@@ -388,7 +399,7 @@ async function youtube() {
     18000,
   );
   check((await page.url()).startsWith(url), '频道 ID 不匹配');
-  await click('loc=role:button[name="上传视频"]');
+  await click(ui.ytUpload);
   await wait(() => document.querySelector('input[type=file]'));
   if (job.inspectOnly) return {};
   last = '上传英文成片';
@@ -417,7 +428,7 @@ async function youtube() {
   check(id, '上传回执缺失');
   for (let i = 0; i < 3; i++) await click('#next-button');
   await click('tp-yt-paper-radio-button[name="PUBLIC"]');
-  await wait(() => document.querySelector('#done-button')?.innerText.trim() === '发布', undefined, 180000);
+  await wait((selector) => document.querySelector(selector)?.innerText.trim() === '发布', ui.ytFinish, 180000);
   check(
     await page.evaluate(
       (name) => document.querySelector('#entity-name')?.innerText.trim() === name,
@@ -430,7 +441,7 @@ async function youtube() {
   ), '频道 ID 已变化');
   last = '检查发布回执';
   submitted = true;
-  await click('#done-button');
+  await click(ui.ytFinish);
   await wait(() => /已发布视频|视频已发布/.test(document.body.innerText), undefined, 60000);
   return { receipt: id, submitted: true };
 }

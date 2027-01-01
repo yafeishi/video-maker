@@ -31,7 +31,7 @@ xcodebuild -project ios/Studio.xcodeproj -scheme Studio -configuration Release \
   -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-如需在模拟器中运行，打开工程并选择 iPhone 模拟器，按运行。默认连接正式工作台。检查已有作品和分镜页面即可，生成和发布都会产生实际操作。
+如需在模拟器中运行，打开工程并选择 iPhone 模拟器，按运行。默认连接正式工作台。测试环境请在构建配置中覆盖 STUDIO_HOST_NAME，仅填写 HTTPS 主机名，并匹配后端 STUDIO_ORIGIN。检查已有作品和分镜页面即可，生成和发布都会产生实际操作。
 
 ## 真机与分发
 

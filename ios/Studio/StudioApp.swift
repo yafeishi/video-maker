@@ -63,7 +63,7 @@ struct Login: View {
           .disabled(!session.authenticated && code.isEmpty)
           if session.authenticated { Button("退出登录") { Task { await session.logout() } } }
           Spacer()
-          Label("studio.danghb.cn", systemImage: "lock").font(.caption).foregroundStyle(.secondary)
+          Label(StudioSite.origin.host!, systemImage: "lock").font(.caption).foregroundStyle(.secondary)
         }.padding(30).frame(minHeight: geometry.size.height)
       }.scrollBounceBehavior(.basedOnSize)
     }

@@ -8,12 +8,14 @@ FILM = Path(sys.argv[1]).resolve()
 OUT = FILM / 'out'
 PLAN = json.loads((FILM / 'creator.json').read_text())
 MODE = PLAN['mode']
+brief_file = FILM / 'brief.json'
+BRIEF = json.loads(brief_file.read_text()) if MODE == 'cards' and brief_file.exists() else {}
 MAC = sys.platform == 'darwin'
 FONT = os.getenv('STUDIO_FONT') or ('/System/Library/Fonts/Hiragino Sans GB.ttc' if MAC
         else str(ROOT / 'core/fonts/src/NotoSansSC[wght].ttf'))
 EN_FONT = '/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf' if MAC else FONT
 MCODE = Path(os.getenv('STUDIO_MCODE', Path.home() / '.minimax/bin/mcode-tools-cn'))
-ASR = Path(os.getenv('STUDIO_ASR_PYTHON', ROOT.parent / '交接/泡芙-Flow独立验收-20261227/.asr-venv/bin/python'))
+ASR = Path(os.getenv('STUDIO_ASR_PYTHON', ROOT / '.asr-venv/bin/python'))
 
 
 def run(*args):
@@ -154,7 +156,9 @@ def graphic(file, lang, i):
         d.line((58, 360, 650, 360), fill='#90f9bd', width=3)
         label(d, f'{i+1:02}  /  {len(PLAN["shots"]):02}', 295, 38, '#90f9bd', lang, stroke=0)
         label(d, s[lang], 636, 75, '#f8f9f5', lang, 6, 0)
-        label(d, 'Hobson 小党', 1040, 26, '#a9b9c5', lang, stroke=0)
+        watermark = (BRIEF.get('watermark') or '').strip()
+        if watermark:
+            label(d, watermark, 1040, 26, '#a9b9c5', lang, stroke=0)
     else:
         label(d, s[lang], 976, 48 if lang == 'zh' else 42,
               '#ffe577' if s['speaker'] == '泡芙' else '#fff9ed', lang, 3)

@@ -16,7 +16,7 @@ struct StudioError: LocalizedError {
 
 @MainActor @Observable
 final class Session {
-  static let origin = URL(string: "https://studio.danghb.cn")!
+  static let origin = StudioSite.origin
   private let web = WKWebsiteDataStore.default()
   private var cookie: HTTPCookie?
   private var generation = UUID()

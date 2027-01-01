@@ -23,7 +23,7 @@ precondition(data.items[2].media.map { $0.key } == ["result0", "result1"])
 precondition(data.items[2].media.last?.ext == "jpeg")
 for mode in Creation.allCases {
   let target = Editor("新建", mode: mode).url
-  precondition(target.absoluteString == "https://studio.danghb.cn/?create=" + mode.rawValue)
+  precondition(target.absoluteString == "https://studio.test/?create=" + mode.rawValue)
 }
 precondition(Editor("详情", "item?create=clip").url.query == nil)
 print("通过 · 角色、归档、额度、分镜、多图、双语和创作入口")

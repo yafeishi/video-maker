@@ -10,7 +10,7 @@ import { applyGate } from '../../tools/pipeline-lib.mjs';
 import { ask, capabilities, draft, read, savePlan } from './plan.mjs';
 
 const workspace = process.env.STUDIO_PUFF_HOME || fileURLToPath(new URL('../../../', import.meta.url));
-const refs = path.join(workspace, '交接/bichon-puff-character');
+const refs = process.env.PUFF_REFERENCE_DIR || path.join(workspace, '交接/bichon-puff-character');
 const reference = {
   puff: 'v5.2/泡芙V5.2-坐姿顺毛.png',
   dad: 'dad/v3.1/dad-and-puff.png',

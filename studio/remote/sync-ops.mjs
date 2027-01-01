@@ -7,10 +7,14 @@ import os from 'node:os';
 import { write } from '../creator/plan.mjs';
 process.umask(0o077);
 const home = process.env.STUDIO_DATA || path.join(os.homedir(), 'services/video-maker');
-const remote = `cd /workspace/puff-ops && python3 -B -c 'import json,store; print(json.dumps(store.load_all(),ensure_ascii=False))' | gzip -c`;
+const host = process.env.PUFF_OPS_SSH_HOST || 'racknerd-vps';
+const remoteDir = process.env.PUFF_OPS_REMOTE_DIR || '/workspace/puff-ops';
+if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(host) || !/^\/[a-zA-Z0-9_./-]+$/.test(remoteDir))
+  throw Error('请检查运营同步的 SSH 别名和绝对路径');
+const remote = `cd ${remoteDir} && python3 -B -c 'import json,store; print(json.dumps(store.load_all(),ensure_ascii=False))' | gzip -c`;
 const { stdout } = await promisify(execFile)(
   '/usr/bin/ssh',
-  ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', 'racknerd-vps', remote],
+  ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', host, remote],
   { maxBuffer: 4 * 1024 * 1024, timeout: 60000, encoding: 'buffer' },
 );
 const { gunzipSync } = await import('node:zlib');

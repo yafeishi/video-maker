@@ -111,3 +111,10 @@ studio-data/
 studio-pin.key
 
 grok-binding.json
+
+# Local Xcode state and signing material
+ios/**/xcuserdata/
+ios/DerivedData/
+*.xcuserstate
+*.mobileprovision
+*.p12

@@ -1,4 +1,4 @@
-import { optionsFor, normalized, price, pool, labels, isGrok, grokModel } from './parameters.js';
+import { initialMode, optionsFor, normalized, price, pool, labels, isGrok, grokModel } from './parameters.js';
 import { REVIEW_TAGS, trackLabel, formatTimestamp, shotAtTime, suggestCodeRender } from './review-helpers.js';
 import {shotGuide,insertShotTerm,loadEdits,autosave,clearEdits,logoutEdits} from './editor-tools.js';
 const $ = (s) => document.querySelector(s),
@@ -73,7 +73,7 @@ let lastUpdate = 0;
 let upload = '',
   voice = 'sync';
 let data,
-  mode = 'image',
+  mode = initialMode(location.search),
   settings = {},
   topic = '',
   frame = '',

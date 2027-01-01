@@ -69,3 +69,9 @@ export function price(params) {
 }
 export const pool = (p) => p.size;
 export const labels = { '2K': '原生 2K', '1K': '原生 1K' };
+
+// Native shortcuts only select the initial form. Generating still requires explicit submission.
+export function initialMode(search) {
+  const type = new URLSearchParams(search).get('create');
+  return ['image', 'clip', 'puff', 'cards'].includes(type) ? type : 'image';
+}

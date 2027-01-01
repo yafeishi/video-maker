@@ -1,0 +1,14 @@
+{
+  "name": "创作间 · Video Maker",
+  "short_name": "创作间",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "lang": "zh-CN",
+  "display": "standalone",
+  "background_color": "#111315",
+  "theme_color": "#111315",
+  "icons": [
+    {"src": "/studio-icon.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

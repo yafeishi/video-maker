@@ -1085,15 +1085,15 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 const publicAssets = new Map();
-for (const name of ['front.js', 'editor-tools.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'review-helpers.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg']) {
+for (const name of ['front.js', 'editor-tools.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'review-helpers.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg', 'studio.webmanifest', 'studio-icon.png']) {
   const file = path.join(ROOT, name === 'ui.css' ? 'studio/creator' : 'studio/remote', name);
   const body = fs.readFileSync(file);
-  const contentType = { js: 'text/javascript', css: 'text/css', jpg: 'image/jpeg' }[name.split('.').pop()];
+  const contentType = { js: 'text/javascript', css: 'text/css', jpg: 'image/jpeg', png: 'image/png', webmanifest: 'application/manifest+json' }[name.split('.').pop()];
   publicAssets.set('/' + name, { body, contentType, etag: '"' + digest(body) + '"' });
 }
 const version = digest(Buffer.concat([...publicAssets.values()].map((a) => a.body))).slice(0, 16);
 const versioned = (s) =>
-  s.replace(/(front\.js|editor-tools\.js|ops\.js|guide\.js|prompt-guide\.js|review-helpers\.js|parameters\.js|ui\.css|front\.css|sample\.jpg)(?=['"])/g, '$1?v=' + version);
+  s.replace(/(front\.js|editor-tools\.js|ops\.js|guide\.js|prompt-guide\.js|review-helpers\.js|parameters\.js|ui\.css|front\.css|sample\.jpg|studio\.webmanifest|studio-icon\.png)(?=['"])/g, '$1?v=' + version);
 for (const assetName of ['/front.js', '/guide.js','/editor-tools.js']) {
   const asset = publicAssets.get(assetName);
   asset.body = Buffer.from(versioned(asset.body.toString()));

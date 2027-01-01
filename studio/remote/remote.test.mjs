@@ -223,7 +223,17 @@ test('匿名首页可打开，预览仅限作品所有者，运营授权独立�
     fetch(url + route, { headers: { cookie: 'vm=' + who, ...extra } });
   const anon = await get('/');
   assert.equal(anon.status, 200);
-  assert.match(await anon.text(), /id="initial">null/);
+  const shell = await anon.text();
+  assert.match(shell, /id="initial">null/);
+  const manifest = await get(shell.match(/rel="manifest" href="([^"]+)"/)[1]);
+  assert.match(manifest.headers.get('content-type'), /manifest\+json/);
+  const app = await manifest.json();
+  assert.equal(app.start_url, '/');
+  assert.equal(app.display, 'standalone');
+  const icon = await get(app.icons[0].src);
+  assert.equal(icon.headers.get('content-type'), 'image/png');
+  assert.equal((await get('/?create=clip')).status, 200);
+  assert.equal((await get('/data')).status, 401);
   const logged = await get('/', 'first');
   assert.match(logged.headers.get('cache-control'), /no-store/);
   const markup = await logged.text();
@@ -737,4 +747,11 @@ test('回归：合法时长不被归一破坏、events.json cues 优先映射镜
   const cues = [{ t0: 0, t1: 5.2 }, { t0: 5.2, t1: 8.5 }];
   assert.equal(shotAtTime(planShots, 4.0, 'zh', cues).label, '镜头 01');
   assert.equal(shotAtTime(planShots, 5.5, 'zh', cues).label, '镜头 02');
+});
+
+test('手机快捷入口仅预选创作类型', async () => {
+  const { initialMode } = await import('./parameters.js');
+  for (const type of ['image', 'clip', 'puff', 'cards']) assert.equal(initialMode('?create=' + type), type);
+  for (const query of ['', '?create=make', '?create=post', '?create=__proto__', '?op=make'])
+    assert.equal(initialMode(query), 'image');
 });

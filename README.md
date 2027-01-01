@@ -3,6 +3,7 @@
 面向自媒体创作者的网页工作台。登录后可直接生图、把图片用作视频首帧、制作泡芙双语短片或知识口播，最后在同一页面审片、选择账号并确认发布。
 
 - **创作入口**　运行 `npm run studio:remote`，通过 HTTPS 反向代理访问。设置、账号权限、额度和验收边界见 [创作间部署与使用](docs/creator-studio.md)。
+- **iPhone**　Safari 可添加到主屏幕。SwiftUI 原生工程、模拟器测试和签名步骤见 [iPhone 使用与开发](ios/README.md)。
 - **本地制作工具**　`npm run studio` 保留模板、素材导入和逐帧渲染，仅供本机。不要将此端口接入公网。原有对标工作流见 [二创流程](docs/ops-remix-pipeline.md)。
 
 ## 本地模板与渲染

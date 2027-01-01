@@ -1,5 +1,6 @@
-export const pictures = ['Nano Banana 3'];
 export const grokModel = 'Grok Imagine';
+export const pictures = ['Nano Banana 3', grokModel];
+const grokRatios = ['9:16', '16:9', '1:1', '2:3', '3:2'];
 export const isGrok = (params) => params?.model === grokModel;
 export const movies = ['Omni 1.2 Flash', 'Veo 3.1 - Lite'];
 export const ratios = [
@@ -24,6 +25,7 @@ export const seconds = Array.from({ length: 13 }, (_, i) => 3 + i);
 export function optionsFor(kind, opts = {}) {
   if (kind === 'cards') return {};
   if (kind === 'image') {
+    if (isGrok(opts)) return { model: pictures, ratio: grokRatios, count: counts };
     return {
       model: pictures,
       ratio: ratios,
@@ -38,7 +40,7 @@ export function optionsFor(kind, opts = {}) {
   if (isGrok(opts))
     return {
       model: models,
-      ratio: puff ? ['9:16'] : ['9:16', '16:9', '1:1', '2:3', '3:2'],
+      ratio: puff ? ['9:16'] : grokRatios,
       size: ['720p', '480p', '1080p'],
       seconds: puff ? [10, 15] : [6, 10, 15],
       count: [1],

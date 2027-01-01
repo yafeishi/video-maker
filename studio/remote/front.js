@@ -134,7 +134,7 @@ async function update(force = false) {
       const recent = list(3);
       if ($('#recent') && JSON.stringify(previous?.items) !== JSON.stringify(d.items))
         $('#recent').innerHTML = recent;
-      if (mode === 'image') {
+      if (mode === 'image' && !isGrok(settings.image)) {
         const q = d.quota.find((x) => x.name === pool(settings.image)),
           button = $('.composer .primary');
         button.disabled = !!(q.limit && q.used + q.pending + settings.image.count > q.limit);
@@ -193,7 +193,7 @@ function renderTrackHint() {
   return '<div class="track-hint"><span>' + h(hit.reason) + '</span>' + action('switchCards', '切到知识口播 · 0 点', 'small') + '</div>';
 }
 function home() {
-  if(isGrok(settings[mode])&&!data.grok) return '<div class="panel stack">Grok 尚未绑定，请联系管理员。'+action('resetVideo','返回默认视频设置')+'</div>';
+  if(isGrok(settings[mode])&&!data.grok) return '<div class="panel stack">Grok 尚未绑定，请联系管理员。'+action('resetVideo','返回默认模型')+'</div>';
   const p = (settings[mode] = normalized(mode, settings[mode]));
   const opts = optionsFor(mode, p);
   if(opts.model&&!data.grok)opts.model=opts.model.filter(v=>v!==grokModel);
@@ -208,7 +208,7 @@ function home() {
       ),
     )
     .join('');
-  const limit = mode === 'image' && q.limit && q.used + q.pending + p.count > q.limit;
+  const limit = mode === 'image' && !grok && q.limit && q.used + q.pending + p.count > q.limit;
   return `<h1>今天想做点什么？</h1>
  ${guide(0)}
  <p class="hint">${mode==='image'?'图片可用作视频首帧。选「视频」先写分镜，检查完再花积分。':'写清主角、场景、动作和结尾。先生成分镜，检查通过后由你确认制作。'}</p>
@@ -236,7 +236,7 @@ function home() {
      : '<small>自动撰写分镜 · 30 秒竖屏 · 中文配音和字幕</small>'
  }</div>
  ${grok?'<p class="hint">使用 Grok 网页订阅。可添加参考图，构图由模型决定。提交前核对订阅，额度不足即停止。</p>':''}
- <div class="bottom"><small>${grok?'确认后提交 Grok '+(mode==='puff'&&voice==='sync'?2:1)+' 次 · 不扣 Flow 点数'+(mode==='puff'&&voice==='dub'?' · 另计配音':''):mode === 'image' ? (limit ? '本轮额度不足' : '今日已用 ' + q.today + ' 张 · 每日免费 ' + (q.limit ?? '—') + ' 张') : mode === 'clip' ? '分镜 0 点 · 确认制作后最多 '+price(p)+' 点' : mode === 'puff' ? '中英各 1 条 · ' + (voice === 'dub' ? '另计配音 · ' : '') + '预计 ' + (voice === 'dub' ? 1 : 2) * price(p) + ' 点' : '先审稿，再合成'}</small>
+ <div class="bottom"><small>${grok && mode==='image'?'Grok 生图 · 不占 Flow 免费张数':grok?'确认后提交 Grok '+(mode==='puff'&&voice==='sync'?2:1)+' 次 · 不扣 Flow 点数'+(mode==='puff'&&voice==='dub'?' · 另计配音':''):mode === 'image' ? (limit ? '本轮额度不足' : '今日已用 ' + q.today + ' 张 · 每日免费 ' + (q.limit ?? '—') + ' 张') : mode === 'clip' ? '分镜 0 点 · 确认制作后最多 '+price(p)+' 点' : mode === 'puff' ? '中英各 1 条 · ' + (voice === 'dub' ? '另计配音 · ' : '') + '预计 ' + (voice === 'dub' ? 1 : 2) * price(p) + ' 点' : '先审稿，再合成'}</small>
  <button class="primary" ${limit ? 'disabled' : ''}>${mode === 'image' ? '生成 ' + p.count + ' 张图' : '生成分镜脚本 · 0 点'} ↗</button></div></form>
  <aside class="spotlight"><img src="/sample.jpg" alt="白瓷比熊与绿色场记板"><span class="pill">Flow · 实拍风格</span><div><h2>让画面动起来</h2><small>完成图片后，选择「用作首帧」继续拍。</small></div></aside></div>
  <section class="panel" id="meter">${meter()}</section><div class="spread section"><h2>最近作品</h2><a class="sub" href="#library">查看全部 →</a></div><div id="recent">${list(3)}</div>`;
@@ -491,8 +491,8 @@ function detail(i) {
  <aside class="stack side"><section class="stack panel"><h2>${types[i.kind]} · ${h(i.status)}</h2>
  <small>${time(i.created)}</small><p>${h(line(i.params))}</p>
  ${image && i.flowPrompt && i.flowPrompt !== i.title ? '<details class="divider prompt-detail"><summary>查看实际送出提示词</summary><p class="prompt-text">' + h(i.flowPrompt) + '</p></details>' : ''}
- ${(i.receipts || []).map((r) => `<div class="divider"><div class="accent">${isGrok(r.actual)?'Grok 网页 · 1 条':'Flow · '+r.cost+' 点'} ${h(r.lang)}</div><small>${h(line(r.actual))}</small></div>`).join('')}
- ${isGrok(i.params)&&i.outputs?.length?'<small>原片尺寸 '+i.outputs[0].width+' × '+i.outputs[0].height+'</small>':''}
+ ${(i.receipts || []).map((r) => `<div class="divider"><div class="accent">${isGrok(r.actual)?(image?'Grok · '+r.generated+' 张':'Grok 网页 · 1 条'):'Flow · '+r.cost+' 点'} ${h(r.lang)}</div><small>${h(line(r.actual))}</small></div>`).join('')}
+ ${!image&&isGrok(i.params)&&i.outputs?.length?'<small>原片尺寸 '+i.outputs[0].width+' × '+i.outputs[0].height+'</small>':''}
  ${i.hasFrame ? '<img class="mini" alt="参考图" src="/preview/' + i.id + '/image/mini.webp">' : ''}
  ${i.completed && i.kind!=='clip' && i.plan?.shots ? action('downloadMedia', '下载封面', '', 'data-asset="cover"') : ''}
  ${i.plan?.shots?action('exportStory','下载分镜脚本','small'):''}
@@ -987,6 +987,11 @@ document.addEventListener('submit', async (e) => {
     i = item();
   const b = { op, id: f.dataset.id || i?.id, ...v };
   if (op === 'create') {
+    if (mode === 'image' && isGrok(settings.image)) {
+      const { count, ratio } = settings.image;
+      if (!confirm('确认用 Grok 生成 ' + count + ' 张 ' + ratio + ' 图片？不占 Flow 免费张数。')) return;
+      b.grokRuns = 1;
+    }
     const [ref, index] = frame.split(':');
     Object.assign(b, {
       op: mode==='image'?'image':'draft',

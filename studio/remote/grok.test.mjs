@@ -174,3 +174,135 @@ test('隔离模拟 Grok 生成后断网，原片取回不重投，保留 Flow �
   assert.ok(calls[0].approved);
   assert.ok(!calls[1].approved && calls[1].restore);
 });
+
+test('Grok 生图只提供核验过的固定画幅和张数，拒绝沿用 Flow 档位', () => {
+  const image = normalized('image', { model: grokModel });
+  assert.deepEqual(image, { model: grokModel, ratio: '9:16', count: 1 });
+  for (const ratio of ['9:16', '16:9', '1:1', '3:2', '2:3']) {
+    for (const count of [1, 2, 3, 4]) {
+      const selected = { ...image, ratio, count };
+      assert.deepEqual(normalized('image', selected, true), selected);
+    }
+  }
+  for (const bad of [
+    { ratio: '4:5' },
+    { size: '1K' },
+    { thinking: '高' },
+    { count: 0 },
+    { count: 5 },
+    { seconds: 6 },
+  ])
+    assert.throws(() => normalized('image', { ...image, ...bad }, true));
+});
+
+test('Grok 多图只提交一次，Flow 已满仍能生图和取回，成功后不增加 Flow 用量', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-image-test-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const origin = 'https://studio.test';
+  const mock = path.join(home, 'mock.cjs');
+  const sharp = (await import('sharp')).default;
+  for (let i = 0; i < 2; i++)
+    await sharp({ create: { width: 512, height: 512, channels: 3, background: i ? 'green' : 'yellow' } })
+      .jpeg()
+      .toFile(path.join(home, i + '.jpg'));
+  fs.writeFileSync(
+    mock,
+    `#!/usr/bin/env node
+ const fs=require('fs');
+ const job=JSON.parse(Buffer.from(fs.readFileSync(0,'utf8').split('"')[1],'base64'));
+ const signal=x=>console.log('STUDIO_EVENT '+JSON.stringify(x));
+ fs.appendFileSync(__dirname+'/calls',JSON.stringify(job)+'\\n');
+ if(!job.restore){
+   signal({generated:2,ids:['first','second'],actual:job.params,project:'grok',cost:0});
+   signal({submitted:true,error:'disconnected'});
+ }else{
+   fs.copyFileSync(__dirname+'/0.jpg',job.output);
+   fs.copyFileSync(__dirname+'/1.jpg',job.output+'.1');
+   signal({ok:true,actual:job.params,cost:0});
+ }`,
+    { mode: 0o700 },
+  );
+  fs.writeFileSync(
+    path.join(home, 'grok-binding.json'),
+    JSON.stringify({ profile: 'grok-user', identity: 'c'.repeat(64) }),
+  );
+  fs.writeFileSync(
+    path.join(home, 'studio.json'),
+    JSON.stringify({
+      users: [{ id: 'member', groups: [] }],
+      groups: [],
+      items: [],
+      tasks: [],
+      sessions: [
+        { id: 'member', token: createHash('sha256').update('test').digest('hex'), until: Date.now() + 60000 },
+      ],
+      balance: { at: Date.now(), plan: 'PRO', credits: 12 },
+      usage: [{ id: 'old', pool: '2K', count: 75, at: Date.now() }],
+    }),
+  );
+  const child = spawn(process.execPath, ['studio/remote/server.mjs'], {
+    env: {
+      ...process.env,
+      EGO_BIN: mock,
+      STUDIO_ORIGIN: origin,
+      STUDIO_DISABLE_PROMPT_ENHANCE: '1',
+      STUDIO_PUBLIC_PORT: '0',
+      STUDIO_DATA: home,
+    },
+  });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill();
+      await once(child, 'exit');
+    }
+  });
+  const base =
+    'http://127.0.0.1:' + (await once(child.stdout, 'data'))[0].toString().trim().split(' ').at(-1);
+  const headers = { origin, cookie: 'vm=test', 'content-type': 'application/json' };
+  async function call(body, status = 200) {
+    const response = await fetch(base + (body ? '/action' : '/data'), {
+      method: body ? 'POST' : 'GET',
+      headers,
+      body: body && JSON.stringify(body),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, result.error);
+    return result;
+  }
+  async function idle() {
+    for (let i = 0; i < 100; i++) {
+      const d = await call();
+      if (!d.items[0].pending) return d;
+      await delay(40);
+    }
+    assert.fail('timeout');
+  }
+  const before = await call();
+  const b = { op: 'image', params: { model: grokModel, count: 2, ratio: '1:1' }, topic: '山间日出' };
+  await call({ ...b, params: normalized('image') }, 400);
+  await call(b, 400);
+  await call({ ...b, grokRuns: 2 }, 400);
+  const { id } = await call({ ...b, grokRuns: 1 });
+  assert.equal((await idle()).items[0].recoverable, true);
+  await call({ op: 'restore', id });
+  const result = await idle();
+  assert.deepEqual(result.quota, before.quota);
+  assert.deepEqual(result.balance, before.balance);
+  assert.equal(result.grok.today, 0);
+  assert.equal(result.items[0].owner, 'member');
+  assert.equal(result.items[0].outputs.length, 2);
+  assert.equal(result.items[0].receipts.length, 1);
+  assert.equal(result.items[0].receipts[0].generated, 2);
+  const jobs = fs
+    .readFileSync(path.join(home, 'calls'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(jobs.length, 2);
+  assert.ok(jobs.every((j) => j.type === 'grokImage' && j.profile === 'grok-user'));
+  assert.ok(jobs[0].approved && !jobs[1].approved);
+  assert.deepEqual(jobs[1].restore.ids, ['first', 'second']);
+  const file = await fetch(base + '/media/' + id + '/result1?download=1', { headers });
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), fs.readFileSync(path.join(home, '1.jpg')));
+  await call({ op: 'restore', id }, 400);
+});

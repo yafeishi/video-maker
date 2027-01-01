@@ -14,7 +14,7 @@ import { normalized, price } from './parameters.js';
 import { validate } from '../creator/plan.mjs';
 import { applyGate } from '../../tools/pipeline-lib.mjs';
 
-test('仅允许 Nano Banana 3，所见即所得，拒绝静默换档', () => {
+test('Flow 生图仅允许 Nano Banana 3，所见即所得，拒绝静默换档', () => {
   const p = normalized('image');
   assert.equal(p.model, 'Nano Banana 3');
   for (const [k, v] of Object.entries({

@@ -246,7 +246,15 @@ async function generate(item, job, step, lang) {
   const { params } = item,
     image = item.kind === 'image';
   const grok=isGrok(params);
-  if(grok) requireIt(grokEnabled && item.confirmed?.grokRuns && item.confirmed.revision===item.plan.revision,'请先核对 Grok 视频用量');
+  if (grok) {
+    requireIt(grokEnabled, 'Grok 暂未绑定');
+    if (image) {
+      requireIt(item.confirmed?.grokRuns === 1 && item.confirmed.count === params.count &&
+        item.confirmed.ratio === params.ratio, '请先确认 Grok 生图参数');
+    } else {
+      requireIt(item.confirmed?.grokRuns && item.confirmed.revision === item.plan.revision, '请先核对 Grok 视频用量');
+    }
+  }
   const tmp = fs.mkdtempSync(path.join(dir(item), 'transfer-'));
   try {
     const temp = path.join(tmp, 'incoming');
@@ -269,7 +277,7 @@ async function generate(item, job, step, lang) {
     const result = await ego(
       {
         restore,
-        type: image ? 'image' : grok ? 'grokVideo' : 'video',
+        type: image ? (grok ? 'grokImage' : 'image') : (grok ? 'grokVideo' : 'video'),
         profile: grok ? grokAccount.profile : 'paofu',
         ...(grok?{identity:grokAccount.identity,approved:!restore}:{}),
         input,
@@ -288,7 +296,7 @@ async function generate(item, job, step, lang) {
         job.generated = true;
         item.receipts ??= [];
         item.receipts.push({ lang, generated, actual, cost, at:Date.now() });
-        if (image && !db.usage.some((e) => e.id === id))
+        if (image && !grok && !db.usage.some((e) => e.id === id))
           db.usage.push({ id, pool: pool(params), count: generated, at: Date.now() });
         else if (grok) db.grokDirty=true;
         else if (!image) db.balanceDirty = true;
@@ -613,9 +621,10 @@ async function action(user, b) {
     requireIt(topic, '请填写创意');
     const params = normalized(kind, b.params, true);
     if(isGrok(params)) requireIt(grokEnabled,'Grok 暂未绑定，请联系管理员');
+    if (kind === 'image') checkGrokApproval(grokEnabled, params, 1, b);
     requireIt(!(b.upload && b.frame), '只能选择一张参考图');
     function checkLimit() {
-      if (kind !== 'image') return;
+      if (kind !== 'image' || isGrok(params)) return;
       const q = quota(db).find((q) => q.name === pool(params));
       requireIt(!q.limit || q.used + q.pending + params.count <= q.limit, '本轮额度不足，请切换分辨率');
     }
@@ -690,6 +699,9 @@ async function action(user, b) {
         try {
           await addFrame(item);
           if (kind === 'image') {
+            if (isGrok(params)) {
+              item.confirmed = { by: user.id, at: Date.now(), grokRuns: b.grokRuns, count: params.count, ratio: params.ratio };
+            }
             item.flowPrompt = await enhanceImagePrompt(topic, {
               hasRef: !!item.hasFrame,
               puff: !!(item.character || frame?.character),

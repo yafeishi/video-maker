@@ -13,12 +13,16 @@ const account = 'button[aria-label$="的账户菜单"]';
 const privateMode = 'button[aria-label="退出私人聊天"][aria-pressed=true]';
 const uuid = '[a-f0-9-]{36}';
 const assetPattern = new RegExp('^/users/' + uuid + '/generated/' + uuid + '/[a-zA-Z0-9_-]+\\.mp4$');
+const imagePattern = new RegExp('^/users/' + uuid + '/generated/' + uuid + '/image\\.(?:jpg|png|webp)$');
 const snap = () => p.snapshot(),
   click = async (sel) => {
     await snap();
     await p.click(sel, { timeout: 5000 });
   };
-const opts = 'button[aria-label="Video options"]',
+const image = job.type === 'grokImage';
+const tool = image ? 'Image' : 'Video';
+const modeName = image ? 'Image Create and edit images' : 'Video Create videos';
+const opts = 'button[aria-label="' + tool + ' options"]',
   editor = '[contenteditable=true][role=textbox]';
 const readOptions = () =>
   p.evaluate(() =>
@@ -99,9 +103,11 @@ async function inspectUsage() {
 }
 async function prepare() {
   const { ratio, size, seconds } = job.params;
-  const fields = { 'Aspect ratio': ratio, Resolution: size, Duration: seconds + 's' };
+  const fields = image
+    ? { 'Aspect ratio': ratio, Counts: '×' + job.params.count }
+    : { 'Aspect ratio': ratio, Resolution: size, Duration: seconds + 's' };
   await p.waitForSelector(editor);
-  last = '选择 Grok 视频模式';
+  last = image ? '选择 Grok 生图模式' : '选择 Grok 视频模式';
   ensure(
     await p.evaluate(
       (s) =>
@@ -113,8 +119,8 @@ async function prepare() {
   );
   await click(editor);
   await p.keyboard.insertText('/');
-  await p.waitForSelector('loc=role:option[name="Video Create videos"]', { timeout: 5000 });
-  await click('loc=role:option[name="Video Create videos"]');
+  await p.waitForSelector('loc=role:option[name="' + modeName + '"]', { timeout: 5000 });
+  await click('loc=role:option[name="' + modeName + '"]');
   await p.waitForSelector(opts);
   await click('button[aria-label="切换到私密聊天"]');
   await p.waitForSelector(privateMode);
@@ -147,7 +153,7 @@ async function prepare() {
   );
   await verifyIdentity();
   const valid = await p.evaluate(
-    ({ editor, privateMode, filename, prompt }) => {
+    ({ editor, privateMode, filename, prompt, tool }) => {
       const box = document.querySelector(editor);
       const chips = box?.querySelectorAll('[data-composer-chip]');
       const clean = (s) => s.replace(/\s/g, '');
@@ -155,8 +161,8 @@ async function prepare() {
       return (
         !!document.querySelector(privateMode) &&
         chips?.length === 1 &&
-        chips[0].innerText.trim() === 'Video' &&
-        clean(box.innerText) === clean('Video' + prompt) &&
+        chips[0].innerText.trim() === tool &&
+        clean(box.innerText) === clean(tool + prompt) &&
         !document.querySelector('[role=log],video,[role=alertdialog]') &&
         (filename
           ? attachments.length === 1 && attachments[0].ariaLabel === '移除 ' + filename
@@ -164,9 +170,15 @@ async function prepare() {
         !!document.querySelector('button[aria-label="发送"]:not(:disabled)')
       );
     },
-    { editor, privateMode, filename, prompt: job.prompt },
+    { editor, privateMode, filename, prompt: job.prompt, tool },
   );
-  ensure(valid, '请检查 Grok 私人视频模式、参考图和提示词');
+  ensure(valid, '请检查 Grok 私人模式、参考图和提示词');
+  if (image)
+    return {
+      model: job.params.model,
+      ratio: readback['Aspect ratio'],
+      count: Number(readback.Counts.slice(1)),
+    };
   return {
     model: job.params.model,
     ratio: readback['Aspect ratio'],
@@ -186,12 +198,68 @@ async function download(path) {
   });
   ensure(response.ok, '原片暂时无法取回');
 }
+async function downloadImages(ids) {
+  ensure(
+    ids.length === job.params.count &&
+      new Set(ids).size === ids.length &&
+      ids.every((id) => imagePattern.test(id)),
+    'Grok 图片编号与数量不符',
+  );
+  last = '取回 Grok 图片';
+  stage(last);
+  for (const [index, id] of ids.entries()) {
+    const response = await p.fetch('https://assets.grok.com' + id, {
+      credentials: 'include',
+      timeout: 90000,
+      saveAs: job.output + (index ? '.' + index : ''),
+    });
+    ensure(response.ok, '图片暂时无法取回');
+  }
+}
+
+async function collectImages(actual) {
+  const selector = '[role=log] [role=group][aria-label="已生成的图像"] button img';
+  await p.waitForFunction(
+    ({ selector, count }) => {
+      const tiles = [...document.querySelectorAll(selector)];
+      return (
+        (tiles.length >= count &&
+          tiles.every((el) => el.complete && el.naturalWidth > 0) &&
+          !document.querySelector('button[aria-label="停止"]')) ||
+        /达到.{0,5}限额|额度不足|生成失败|rate limit|usage limit/i.test(
+          document.querySelector('[role=log]')?.innerText || '',
+        )
+      );
+    },
+    { selector, count: actual.count },
+    { timeout: 360000 },
+  );
+  const sources = await p.evaluate(
+    (sel) => [...document.querySelectorAll(sel)].map((el) => el.currentSrc),
+    selector,
+  );
+  ensure(sources.length === actual.count, 'Grok 返回的图片数量不符');
+  const ids = sources.map((src) => {
+    const url = new URL(src);
+    ensure(
+      url.origin === 'https://assets.grok.com' && imagePattern.test(url.pathname),
+      '无法核对 Grok 图片来源',
+    );
+    return url.pathname;
+  });
+  ensure(new Set(ids).size === ids.length, 'Grok 图片编号重复');
+  signal({ generated: ids.length, ids, project: 'grok', actual, cost: 0 });
+  await downloadImages(ids);
+  return { actual, cost: 0 };
+}
+
 async function runGrok() {
   await openHome();
   if (job.restore) {
     const { project, ids, actual } = job.restore;
-    ensure(project === 'grok' && ids.length === 1, 'Grok 取回信息不完整');
-    await download(ids[0]);
+    ensure(project === 'grok' && ids.length === job.params.count, 'Grok 取回信息不完整');
+    if (image) await downloadImages(ids);
+    else await download(ids[0]);
     return { actual, cost: 0 };
   }
   const usage = await inspectUsage();
@@ -199,12 +267,13 @@ async function runGrok() {
   ensure(usage.included && usage.percent < 100, '订阅额度不足或无法确认额外计费已关闭');
   const actual = await prepare();
   if (job.prepareOnly) return { actual, usage };
-  ensure(job.approved === true, '请先确认 Grok 视频生成');
-  last = '等待 Grok 视频';
+  ensure(job.approved === true, '请先确认 Grok 生成');
+  last = image ? '等待 Grok 图片' : '等待 Grok 视频';
   stage(last);
   await snap();
   submitted = true;
   await p.click('button[aria-label="发送"]', { timeout: 5000 });
+  if (image) return collectImages(actual);
   const tile = '[role=log] button[aria-label$=".mp4"] video';
   await p.waitForFunction(
     (sel) =>

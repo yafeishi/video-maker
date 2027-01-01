@@ -137,6 +137,8 @@ test('隔离模拟 Grok 生成后断网，原片取回不重投，保留 Flow �
     }
     assert.fail('job timeout');
   }
+  // Loading the dashboard must not start a browser job to poll subscription statistics.
+  assert.ok((await call()).grok);
   await call({ op: 'refreshGrok' });
   await call({ op: 'inspect', revision: 'a', changes: item.plan });
   const draft = (await call()).items[0];

@@ -16,17 +16,11 @@ struct Dashboard: Decodable {
     var credits: Int
     var at: Double
   }
-  struct Grok: Decodable {
-    var percent: Double?
-    var today: Int
-    var dirty: Bool
-  }
   var me: Member
   var items: [Work]
   var quota: [Pool]
   var balance: Balance?
   var balanceDirty: Bool?
-  var grok: Grok?
   var active: [Work] { items.filter { !$0.archived } }
 }
 

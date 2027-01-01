@@ -457,8 +457,6 @@ function refresh() {
     Date.now() - lastSync > 120000
   )
     syncBalance().catch(() => {});
-  else if(grokEnabled && !busy && !db.tasks.some(t=>t.state==='waiting') && Date.now()-lastGrok>180000 &&
-    (db.grokDirty||Date.now()-(db.grokUsage?.at||0)>1800000))syncGrok().catch(()=>{});
 }
 
 for (const t of db.tasks.filter((t) => t.state === 'running')) {

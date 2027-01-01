@@ -202,15 +202,9 @@ struct Usage: View {
         }
       }
       Text("按北京时间统计已确认出图，未登记的站外用量不计入。").foregroundStyle(.secondary)
-      Divider()
       if let b = data.balance {
+        Divider()
         Text("Flow 视频 · \(b.credits) 点" + (data.balanceDirty == true ? " · 待更新" : ""))
-      }
-      if let g = data.grok {
-        Text(
-          "Grok 周用量 \(g.percent.map { $0.formatted() + "%" } ?? "待同步") · 今天生成 \(g.today) 条"
-            + (g.dirty ? " · 待更新" : ""))
-        Text("周用量还包含其他 Grok 操作。").foregroundStyle(.secondary)
       }
     }.font(.caption).padding(16).background(card, in: .rect(cornerRadius: 20))
   }

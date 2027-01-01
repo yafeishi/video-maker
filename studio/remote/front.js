@@ -149,17 +149,6 @@ async function update(force = false) {
     loading = false;
   }
 }
-function grokMeter(){
-  const g=data.grok;
-  if(!g)return '';
-  return `<section class="stack divider">
-    <div class="spread"><strong>${h(g.plan||'Grok 网页')} · 视频</strong>${action('refreshGrok','刷新 Grok','small')}</div>
-    <div class="spread"><span>每周订阅已用 <b class="accent">${g.percent==null?'待同步':g.percent+'%'}</b></span><span>今天工作台已生成 <b>${g.today}</b> 条${g.pending?' · 制作中 '+g.pending+' 项':''}</span></div>
-    ${g.percent==null?'':'<progress max="100" value="'+g.percent+'"></progress>'}
-    <small>${g.at?time(g.at)+' 同步 · '+h(g.reset)+' 重置 · ':''}${g.dirty?'待更新 · ':''}周用量包含其他 Grok 操作，网页未提供视频剩余条数。</small>
-    ${g.included===false||g.percent>=100?'<small class="warn">无法确认有可用的订阅内额度，提交前将重新核对。</small>':''}
-  </section>`;
-}
 function meter() {
   const b = data.balance;
   const q = data.quota;
@@ -174,7 +163,7 @@ function meter() {
    )
    .join('')}</div>
  <p class="hint">按北京时间统计已确认出图，含今日补录 ${q.reduce((n, x) => n + x.manual, 0)} 张。未登记的站外生成不计入。每日免费额度为方案上限，每档自首张起 24 小时重置。</p>
- ${['clip', 'puff'].includes(mode) && b ? `<small>Flow 视频余额 ${b.credits} 点 · ${data.balanceDirty ? '待更新' : time(b.at) + ' 同步'} · 点数重置 ${h(b.reset)}</small>` : ''}${grokMeter()}`;
+ ${['clip', 'puff'].includes(mode) && b ? `<small>Flow 视频余额 ${b.credits} 点 · ${data.balanceDirty ? '待更新' : time(b.at) + ' 同步'} · 点数重置 ${h(b.reset)}</small>` : ''}`;
 }
 function placeholder(i, k = 0) {
   const bytes = i.quick?.[k];
@@ -957,7 +946,7 @@ document.addEventListener('click', async (e) => {
       toast(err.message);
     }
   }
-  if (a === 'refresh' || a === 'refreshGrok' || a === 'logout') {
+  if (a === 'refresh' || a === 'logout') {
     b.disabled = true;
     try {
       if (a !== 'logout') {

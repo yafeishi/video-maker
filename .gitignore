@@ -109,3 +109,5 @@ studio-data/
 
 # Installation-specific login secret
 studio-pin.key
+
+grok-binding.json

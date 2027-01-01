@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 // Execute only packaged operations. Remote inputs are data, never program text.
 export function ego(job, progress = () => {}, onGenerated = () => {}) {
-  const source = fs.readFileSync(fileURLToPath(new URL('./driver.txt', import.meta.url)), 'utf8');
+  const script = ['grokUsage', 'grokVideo'].includes(job.type) ? './grok.txt' : './driver.txt';
+  const source = fs.readFileSync(fileURLToPath(new URL(script, import.meta.url)), 'utf8');
   const input = Buffer.from(JSON.stringify(job)).toString('base64');
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.EGO_BIN || 'ego-browser', ['nodejs'], { timeout: 900000 });

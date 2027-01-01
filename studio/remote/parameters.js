@@ -1,4 +1,6 @@
 export const pictures = ['Nano Banana 3'];
+export const grokModel = 'Grok Imagine';
+export const isGrok = (params) => params?.model === grokModel;
 export const movies = ['Omni 1.2 Flash', 'Veo 3.1 - Lite'];
 export const ratios = [
   '9:16',
@@ -32,8 +34,17 @@ export function optionsFor(kind, opts = {}) {
   }
   const puff = kind === 'puff',
     veo = opts.model === movies[1];
+  const models = [...movies, grokModel];
+  if (isGrok(opts))
+    return {
+      model: models,
+      ratio: puff ? ['9:16'] : ['9:16', '16:9', '1:1', '2:3', '3:2'],
+      size: ['720p', '480p', '1080p'],
+      seconds: puff ? [10, 15] : [6, 10, 15],
+      count: [1],
+    };
   return {
-    model: movies,
+    model: models,
     ratio: puff ? ['9:16'] : ratios.slice(0, 2),
     source: puff ? ['帧'] : ['帧', '素材'],
     size: puff || veo ? ['720p'] : ['720p', '360p'],

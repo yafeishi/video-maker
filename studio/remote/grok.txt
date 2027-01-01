@@ -1,0 +1,256 @@
+// Runs inside ego-browser. The site gets the approved prompt and optional image only.
+const signal = (data) => console.log('STUDIO_EVENT ' + JSON.stringify(data));
+const stage = (progress) => signal({ progress });
+const ensure = (value, reason) => {
+  if (!value) throw Error('studio:' + reason);
+};
+let task,
+  p,
+  submitted = false,
+  last = '连接 Grok';
+const crypto = await import('node:crypto');
+const account = 'button[aria-label$="的账户菜单"]';
+const privateMode = 'button[aria-label="退出私人聊天"][aria-pressed=true]';
+const uuid = '[a-f0-9-]{36}';
+const assetPattern = new RegExp('^/users/' + uuid + '/generated/' + uuid + '/[a-zA-Z0-9_-]+\\.mp4$');
+const snap = () => p.snapshot(),
+  click = async (sel) => {
+    await snap();
+    await p.click(sel, { timeout: 5000 });
+  };
+const opts = 'button[aria-label="Video options"]',
+  editor = '[contenteditable=true][role=textbox]';
+const readOptions = () =>
+  p.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll('[role=menuitem]')].map((el) => el.innerText.split('\n')),
+    ),
+  );
+async function configure(fields) {
+  await click(opts);
+  await p.waitForSelector('[role=menuitem]:has-text("Aspect ratio")');
+  for (const [label, value] of Object.entries(fields)) {
+    if ((await readOptions())[label] === value) continue;
+    await click('[role=menuitem]:has-text("' + label + '")');
+    const choice = 'loc=role:menuitemradio[name="' + value + '"]';
+    await p.waitForSelector(choice, { timeout: 4500 });
+    await click(choice);
+    await p.waitForFunction(
+      ({ label, value }) =>
+        [...document.querySelectorAll('[role=menuitem]')].some((e) => e.innerText === label + '\n' + value),
+      { label, value },
+      { timeout: 4000 },
+    );
+    if (await p.evaluate(() => !!document.querySelector('[role=menuitemradio]'))) {
+      await p.keyboard.press('Escape');
+      await p.waitForFunction(() => !document.querySelector('[role=menuitemradio]'), null, { timeout: 3000 });
+    }
+  }
+  const result = await readOptions();
+  await p.keyboard.press('Escape');
+  return result;
+}
+async function verifyIdentity() {
+  const label = await p.evaluate((s) => document.querySelector(s)?.ariaLabel, account);
+  ensure(
+    label && crypto.createHash('sha256').update(label).digest('hex') === job.identity,
+    'Grok 身份变化，请管理员确认',
+  );
+}
+async function openHome() {
+  await p.goto('https://grok.com/');
+  ensure(new URL(await p.url()).origin === 'https://grok.com', '请管理员重新登录 Grok');
+  await p.waitForSelector(account, { timeout: 12000 });
+  await verifyIdentity();
+}
+async function inspectUsage() {
+  last = '核对 Grok 订阅用量';
+  await click(account);
+  await click('loc=role:menuitem[name="设置"]');
+  await p.waitForSelector('loc=role:button[name="使用量"]');
+  await click('loc=role:button[name="使用量"]');
+  await p.waitForFunction(
+    () =>
+      [...document.querySelectorAll('[role=dialog]')].some(
+        (d) => d.innerText.includes('自动充值') && d.innerText.includes('额外使用积分'),
+      ),
+    null,
+    { timeout: 10000 },
+  );
+  const value = await p.evaluate(
+    () =>
+      [...document.querySelectorAll('[role=dialog]')].find((d) => d.innerText.includes('额外使用积分'))
+        .innerText,
+  );
+  const match = value.match(/每周 (SuperGrok(?: Heavy)?) 限额\s*(\d+)%\s*已使用\s*重置([^\n]+)/);
+  ensure(match && Number(match[2]) <= 100, '无法读取 Grok 订阅用量');
+  const included =
+    /额外使用积分\s*余额[:：]\s*\$0\.00(?:\s|$)/.test(value) &&
+    /自动充值\s*可用额度不足时将自动充值。\s*设置(?:\s|$)/.test(value);
+  await p.keyboard.press('Escape');
+  await p.waitForFunction(
+    () =>
+      !document.querySelector('[role=dialog] button[aria-selected=true]') &&
+      !document.querySelector('[role=dialog] input[placeholder="搜索"]'),
+    null,
+    { timeout: 4000 },
+  );
+  return { plan: match[1], percent: Number(match[2]), reset: match[3].trim().slice(0, 48), included };
+}
+async function prepare() {
+  const { ratio, size, seconds } = job.params;
+  const fields = { 'Aspect ratio': ratio, Resolution: size, Duration: seconds + 's' };
+  await p.waitForSelector(editor);
+  last = '选择 Grok 视频模式';
+  ensure(
+    await p.evaluate(
+      (s) =>
+        !document.querySelector(s).innerText.trim() &&
+        !document.querySelector('[role=log], [aria-label="附件"]'),
+      editor,
+    ),
+    'Grok 输入框已有内容，已停止',
+  );
+  await click(editor);
+  await p.keyboard.insertText('/');
+  await p.waitForSelector('loc=role:option[name="Video Create videos"]', { timeout: 5000 });
+  await click('loc=role:option[name="Video Create videos"]');
+  await p.waitForSelector(opts);
+  await click('button[aria-label="切换到私密聊天"]');
+  await p.waitForSelector(privateMode);
+  const original = await configure(fields);
+  ensure(
+    Object.entries(fields).every(([k, v]) => original[k] === v),
+    'Grok 参数未生效',
+  );
+  const filename = job.input?.split('/').pop();
+  if (job.input) {
+    last = '上传参考图';
+    await snap();
+    await p.setInputFiles('input[type=file]', [job.input]);
+    await p.waitForFunction(
+      (name) =>
+        [...document.querySelectorAll('button')].some((b) => b.ariaLabel === '移除 ' + name) &&
+        !!document.querySelector('button[aria-label="发送"]:not(:disabled)'),
+      filename,
+      { timeout: 60000 },
+    );
+  }
+  last = '核对 Grok 提示词与参数';
+  await click(editor);
+  await p.keyboard.press('End');
+  await p.keyboard.insertText(job.prompt);
+  const readback = await configure({});
+  ensure(
+    Object.entries(fields).every(([k, v]) => readback[k] === v),
+    'Grok 参数已改变',
+  );
+  await verifyIdentity();
+  const valid = await p.evaluate(
+    ({ editor, privateMode, filename, prompt }) => {
+      const box = document.querySelector(editor);
+      const chips = box?.querySelectorAll('[data-composer-chip]');
+      const clean = (s) => s.replace(/\s/g, '');
+      const attachments = [...document.querySelectorAll('[aria-label="附件"] button[aria-label^="移除 "]')];
+      return (
+        !!document.querySelector(privateMode) &&
+        chips?.length === 1 &&
+        chips[0].innerText.trim() === 'Video' &&
+        clean(box.innerText) === clean('Video' + prompt) &&
+        !document.querySelector('[role=log],video,[role=alertdialog]') &&
+        (filename
+          ? attachments.length === 1 && attachments[0].ariaLabel === '移除 ' + filename
+          : !attachments.length) &&
+        !!document.querySelector('button[aria-label="发送"]:not(:disabled)')
+      );
+    },
+    { editor, privateMode, filename, prompt: job.prompt },
+  );
+  ensure(valid, '请检查 Grok 私人视频模式、参考图和提示词');
+  return {
+    model: job.params.model,
+    ratio: readback['Aspect ratio'],
+    size: readback.Resolution,
+    seconds: parseInt(readback.Duration),
+    count: 1,
+  };
+}
+async function download(path) {
+  ensure(assetPattern.test(path), 'Grok 原片编号不匹配');
+  last = '取回 Grok 原片';
+  stage(last);
+  const response = await p.fetch('https://assets.grok.com' + path, {
+    credentials: 'include',
+    timeout: 120000,
+    saveAs: job.output,
+  });
+  ensure(response.ok, '原片暂时无法取回');
+}
+async function runGrok() {
+  await openHome();
+  if (job.restore) {
+    const { project, ids, actual } = job.restore;
+    ensure(project === 'grok' && ids.length === 1, 'Grok 取回信息不完整');
+    await download(ids[0]);
+    return { actual, cost: 0 };
+  }
+  const usage = await inspectUsage();
+  if (job.type === 'grokUsage') return { usage };
+  ensure(usage.included && usage.percent < 100, '订阅额度不足或无法确认额外计费已关闭');
+  const actual = await prepare();
+  if (job.prepareOnly) return { actual, usage };
+  ensure(job.approved === true, '请先确认 Grok 视频生成');
+  last = '等待 Grok 视频';
+  stage(last);
+  await snap();
+  submitted = true;
+  await p.click('button[aria-label="发送"]', { timeout: 5000 });
+  const tile = '[role=log] button[aria-label$=".mp4"] video';
+  await p.waitForFunction(
+    (sel) =>
+      !!document.querySelector(sel) ||
+      /达到.{0,5}限额|额度不足|生成失败|rate limit|usage limit/i.test(
+        document.querySelector('[role=log]')?.innerText || '',
+      ),
+    tile,
+    { timeout: 600000 },
+  );
+  ensure(
+    await p.evaluate((sel) => document.querySelectorAll(sel).length === 1, tile),
+    '未收到唯一视频，请核对用量',
+  );
+  const button = '[role=log] button[aria-label$=".mp4"]';
+  await click(button);
+  await p.waitForFunction(() => !!document.querySelector('[role=dialog] video')?.currentSrc, null, {
+    timeout: 20000,
+  });
+  const src = await p.evaluate(() => {
+    const video = document.querySelector('[role=dialog] video');
+    video.pause();
+    return video.currentSrc;
+  });
+  ensure(src, '未收到唯一视频，请核对用量');
+  const url = new URL(src);
+  ensure(url.origin === 'https://assets.grok.com' && assetPattern.test(url.pathname), '无法核对 Grok 原片');
+  signal({ generated: 1, ids: [url.pathname], project: 'grok', actual, cost: 0 });
+  await download(url.pathname);
+  return { actual, cost: 0 };
+}
+try {
+  const profile = (await profiles()).find((x) => x.name === job.profile);
+  ensure(profile, '未绑定 Grok 浏览器资料');
+  task = await createTaskSpace('创作台 Grok ' + job.id, { profileId: profile.id });
+  p = task.page('p1');
+  const result = await runGrok();
+  signal({ ok: true, ...result });
+} catch (e) {
+  signal({
+    submitted,
+    error:
+      (String(e.message).startsWith('studio:') ? e.message.slice(7) : last + '未完成') +
+      (submitted ? '，已提交，请勿重复操作' : ''),
+  });
+} finally {
+  if (task && (await listTaskSpaces()).some((s) => s.id === task.spaceId && s.ownership === 'agent'))
+    await task.finish({ keep: [] });
+}

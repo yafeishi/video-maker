@@ -1,5 +1,5 @@
 import {ask,validate} from '../creator/plan.mjs';
-import {price} from './parameters.js';
+import {price,isGrok} from './parameters.js';
 import { continuityChecks } from './preflight.mjs';
 import {IMAGE_ENHANCE_OUTLINE,VIDEO_ENHANCE_OUTLINE} from './prompt-guide.js';
 import {formatAnnotationsPrompt} from './review-helpers.js';
@@ -221,7 +221,7 @@ export async function reviseStoryPlan(plan,opts={}){
 export function quote(item){
  const {kind,params,plan}=item;
  const runs=kind==='cards'?0:plan.mode==='sync'?2:1;
- return {runs,count:runs*(params.count||1),credits:runs*price(params)};
+ return {runs,count:runs*(params.count||1),credits:runs*price(params),...(isGrok(params)?{grokRuns:runs}:{})};
 }
 export function prompt(plan,lang='zh',params={}){
  const puff=plan.puff;
@@ -229,11 +229,12 @@ export function prompt(plan,lang='zh',params={}){
  const shots=plan.shots.map((s,index)=>{
    const start=pos;
    pos+=lang==='en'?s.enDuration:s.duration;
-   const person=puff?(s.speaker==='爸爸'?'Dad, off camera, @Achird':'Puff the Bichon, @Leda'):s.speaker;
+   const person=puff?(s.speaker==='爸爸'?(isGrok(params)?'Dad, off camera':'Dad, off camera, @Achird'):(isGrok(params)?'Puff the Bichon':'Puff the Bichon, @Leda')):s.speaker;
    const line=s[lang]?(person||'Voice')+' says “'+s[lang]+'”':'No speech.';
    return ['Shot '+(index+1)+' · '+start.toFixed(1)+'–'+pos.toFixed(1)+'s',s.camera,s.visual,s.sound,line].filter(Boolean).join(' | ');
  });
  return [
+   ...(isGrok(params)?['Generate exactly one video from this storyboard. Do not search, use connectors, post or send anything. Return the video only.']:[]),
    puff?'Preserve the petite female white Bichon from the reference. Natural open eyes, soft brushed ears. Only Dad and Puff. Subtle believable speech movements. Speak only '+(lang==='en'?'English.':'Mandarin Chinese.'):
    'Follow this storyboard in order. Keep characters, objects, lighting and movement consistent.',
    (params.ratio||'9:16')+', '+plan.seconds+' seconds. No music, watermark or added captions.',

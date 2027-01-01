@@ -1,4 +1,4 @@
-import { optionsFor, normalized, price, pool, labels } from './parameters.js';
+import { optionsFor, normalized, price, pool, labels, isGrok, grokModel } from './parameters.js';
 import { REVIEW_TAGS, trackLabel, formatTimestamp, shotAtTime, suggestCodeRender } from './review-helpers.js';
 import {shotGuide,insertShotTerm,loadEdits,autosave,clearEdits,logoutEdits} from './editor-tools.js';
 const $ = (s) => document.querySelector(s),
@@ -148,6 +148,17 @@ async function update(force = false) {
     loading = false;
   }
 }
+function grokMeter(){
+  const g=data.grok;
+  if(!g)return '';
+  return `<section class="stack divider">
+    <div class="spread"><strong>${h(g.plan||'Grok 网页')} · 视频</strong>${action('refreshGrok','刷新 Grok','small')}</div>
+    <div class="spread"><span>每周订阅已用 <b class="accent">${g.percent==null?'待同步':g.percent+'%'}</b></span><span>今天工作台已生成 <b>${g.today}</b> 条${g.pending?' · 制作中 '+g.pending+' 项':''}</span></div>
+    ${g.percent==null?'':'<progress max="100" value="'+g.percent+'"></progress>'}
+    <small>${g.at?time(g.at)+' 同步 · '+h(g.reset)+' 重置 · ':''}${g.dirty?'待更新 · ':''}周用量包含其他 Grok 操作，网页未提供视频剩余条数。</small>
+    ${g.included===false||g.percent>=100?'<small class="warn">无法确认有可用的订阅内额度，提交前将重新核对。</small>':''}
+  </section>`;
+}
 function meter() {
   const b = data.balance;
   const q = data.quota;
@@ -162,7 +173,7 @@ function meter() {
    )
    .join('')}</div>
  <p class="hint">按北京时间统计已确认出图，含今日补录 ${q.reduce((n, x) => n + x.manual, 0)} 张。未登记的站外生成不计入。每日免费额度为方案上限，每档自首张起 24 小时重置。</p>
- ${['clip', 'puff'].includes(mode) && b ? `<small>视频余额 ${b.credits} 点 · ${data.balanceDirty ? '待更新' : time(b.at) + ' 同步'} · 点数重置 ${h(b.reset)}</small>` : ''}`;
+ ${['clip', 'puff'].includes(mode) && b ? `<small>Flow 视频余额 ${b.credits} 点 · ${data.balanceDirty ? '待更新' : time(b.at) + ' 同步'} · 点数重置 ${h(b.reset)}</small>` : ''}${grokMeter()}`;
 }
 function placeholder(i, k = 0) {
   const bytes = i.quick?.[k];
@@ -192,8 +203,11 @@ function renderTrackHint() {
   return '<div class="track-hint"><span>' + h(hit.reason) + '</span>' + action('switchCards', '切到知识口播 · 0 点', 'small') + '</div>';
 }
 function home() {
+  if(isGrok(settings[mode])&&!data.grok) return '<div class="panel stack">Grok 尚未绑定，请联系管理员。'+action('resetVideo','返回默认视频设置')+'</div>';
   const p = (settings[mode] = normalized(mode, settings[mode]));
   const opts = optionsFor(mode, p);
+  if(opts.model&&!data.grok)opts.model=opts.model.filter(v=>v!==grokModel);
+  const grok=isGrok(p);
   const images = data.items.filter((i) => i.completed && i.kind === 'image');
   const q = data.quota.find((x) => x.name === pool(p));
   const frameOpt = images
@@ -228,10 +242,11 @@ function home() {
    mode !== 'cards'
      ? `<label class="field frame">${p.source === '帧' ? '首帧' : '参考图'}<select id="frame"><option value="">${mode === 'puff' ? '泡芙定妆照' : '不添加'}</option>${mode !== 'puff' ? '<option value="puff" ' + (frame === 'puff' ? 'selected' : '') + '>泡芙定妆照</option>' : ''}${frameOpt}${upload ? '<option selected value="upload">本机图片</option>' : ''}</select></label>
  <label class="btn small upload">上传图片<input type="file" accept="image/png,image/jpeg,image/webp" id="upload"></label>
- ${mode === 'puff' ? '<label class="field frame">声音<select id="voice"><option value="sync">Flow 同期声</option><option value="dub" ' + (voice === 'dub' ? 'selected' : '') + '>固定声线配音</option></select></label>' : ''}`
+ ${mode === 'puff' ? '<label class="field frame">声音<select id="voice"><option value="sync">'+(grok?'Grok':'Flow')+' 同期声</option><option value="dub" ' + (voice === 'dub' ? 'selected' : '') + '>固定声线配音</option></select></label>' : ''}`
      : '<small>自动撰写分镜 · 30 秒竖屏 · 中文配音和字幕</small>'
  }</div>
- <div class="bottom"><small>${mode === 'image' ? (limit ? '本轮额度不足' : '今日已用 ' + q.today + ' 张 · 每日免费 ' + (q.limit ?? '—') + ' 张') : mode === 'clip' ? '分镜 0 点 · 确认制作后最多 '+price(p)+' 点' : mode === 'puff' ? '中英各 1 条 · ' + (voice === 'dub' ? '另计配音 · ' : '') + '预计 ' + (voice === 'dub' ? 1 : 2) * price(p) + ' 点' : '先审稿，再合成'}</small>
+ ${grok?'<p class="hint">使用 Grok 网页订阅。可添加参考图，构图由模型决定。提交前核对订阅，额度不足即停止。</p>':''}
+ <div class="bottom"><small>${grok?'确认后提交 Grok '+(mode==='puff'&&voice==='sync'?2:1)+' 次 · 不扣 Flow 点数'+(mode==='puff'&&voice==='dub'?' · 另计配音':''):mode === 'image' ? (limit ? '本轮额度不足' : '今日已用 ' + q.today + ' 张 · 每日免费 ' + (q.limit ?? '—') + ' 张') : mode === 'clip' ? '分镜 0 点 · 确认制作后最多 '+price(p)+' 点' : mode === 'puff' ? '中英各 1 条 · ' + (voice === 'dub' ? '另计配音 · ' : '') + '预计 ' + (voice === 'dub' ? 1 : 2) * price(p) + ' 点' : '先审稿，再合成'}</small>
  <button class="primary" ${limit ? 'disabled' : ''}>${mode === 'image' ? '生成 ' + p.count + ' 张图' : '生成分镜脚本 · 0 点'} ↗</button></div></form>
  <aside class="spotlight"><img src="/sample.jpg" alt="白瓷比熊与绿色场记板"><span class="pill">Flow · 实拍风格</span><div><h2>让画面动起来</h2><small>完成图片后，选择「用作首帧」继续拍。</small></div></aside></div>
  <section class="panel" id="meter">${meter()}</section><div class="spread section"><h2>最近作品</h2><a class="sub" href="#library">查看全部 →</a></div><div id="recent">${list(3)}</div>`;
@@ -332,16 +347,17 @@ function editor(i) {
 }
 function checkStory(i){
  const {plan:p,review:r}=i,card=i.kind==='cards',test=data.items.find(x=>x.id===i.testId);
+ const grok=isGrok(i.params);
  const waiting=test?.pending;
  const current=i.hasFrame?'已上传或选用的图片':p.puff||i.character?'泡芙定妆照':'仅用文字描述';
  const blocked=r.credits>0&&data.balance&&!data.balanceDirty&&data.balance.credits<r.credits;
  return `<form class="panel stack" data-op="make">
  <div class="spread"><h2>生成前检查</h2>${action('editStory','返回修改')}</div>
- <div class="bill"><div class="spread"><strong>${card?'合成一条口播视频':'共生成 '+r.count+' 条视频'}</strong><strong class="accent">最多 ${r.credits} 点</strong></div>
- <small>${card?'本机配音与字幕，不消耗 Flow 积分。':h(line(i.params))+(p.puff?(p.mode==='dub'?' · 另计中英文配音用量':' · 中英文各 1 条'):'')+' · '+(data.balance?'上次余额 '+data.balance.credits+' 点':'余额待同步')}</small></div>
+ <div class="bill"><div class="spread"><strong>${card?'合成一条口播视频':'共生成 '+r.count+' 条视频'}</strong><strong class="accent">${grok?'Grok 网页 · '+r.grokRuns+' 次':'最多 '+r.credits+' 点'}</strong></div>
+ <small>${card?'本机配音与字幕，不消耗 Flow 积分。':h(line(i.params))+(p.puff?(p.mode==='dub'?' · 另计中英文配音用量':' · 中英文各 1 条'):'')+' · '+(grok?'使用订阅额度，不扣 Flow 点数':data.balance?'上次余额 '+data.balance.credits+' 点':'余额待同步')}</small></div>
  ${blocked?'<p class="warn">当前余额不足，暂不能提交。</p>':''}
  ${r.warnings.map(x=>'<div class="warn">'+h(x)+'</div>').join('')}
- ${card?'':`<h3>${i.params.source==='素材'?'参考素材':'首帧'} · ${current}</h3>
+ ${card?'':`<h3>${grok?'参考图':i.params.source==='素材'?'参考素材':'首帧'} · ${current}</h3>
  ${i.hasFrame?'<img class="framecheck" src="/preview/'+i.id+'/image/view.webp" alt="已选画面">':''}
  ${test?.completed?`<img class="framecheck" src="/preview/${test.id}/result0/view.webp" alt="试生成画面">
  <label class="field">本次使用<select required name="frameChoice"><option value="">请选择画面</option><option value="test">使用这张试图</option><option value="original">仍用原设置 · ${current}</option></select></label>`:
@@ -349,12 +365,12 @@ function checkStory(i){
  `<input type="hidden" name="frameChoice" value="original">${test?'<a class="warn" href="#'+test.id+'">查看试图任务</a>':''}
  ${!test||test.state==='failed'&&!test.recoverable&&!test.uncertain?action('testFrame','先试一张画面 · 0 点'):''}
  ${test?.uncertain?'<p class="warn">试图中断，可继续使用原设置。请先核对试图结果，避免重复提交。</p>':''}
- <small>可选。用首镜构图试一张 1K 图片，占用 1 张免费额度。画面可作为${i.params.source==='素材'?'参考素材':'首帧'}，视频效果仍由模型生成。</small>`}
+ <small>可选。用 Flow 试一张 1K 图片，占用 1 张免费额度。画面可作为${grok?'参考图':i.params.source==='素材'?'参考素材':'首帧'}，视频效果仍由模型生成。</small>`}
  ` }
  <section class="stack divider"><h3>镜头顺序 · ${p.seconds} 秒</h3>${p.shots.map((s,k)=>`<div><strong class="accent">${k+1} · ${s.duration} 秒${s.en&&s.enDuration!==s.duration?' / 英 '+s.enDuration+' 秒':''}</strong>　${h(s.camera)}<p>${h(s.visual)}</p><p class="hint">${h([s.sound,s.speaker,s.zh,s.en].filter(Boolean).join(' · '))}</p></div>`).join('')}</section>
- ${r.prompts.map((v,k)=>'<details class="divider"><summary>核对'+(r.prompts.length===2?k?'英文':'中文':'')+' Flow 提示词</summary><pre>'+h(v)+'</pre></details>').join('')}
+ ${r.prompts.map((v,k)=>'<details class="divider"><summary>核对'+(r.prompts.length===2?k?'英文':'中文':'')+(grok?' Grok':' Flow')+' 提示词</summary><pre>'+h(v)+'</pre></details>').join('')}
  ${check('checkStory','已核对画面、台词、时长和用量')}
- <button class="primary" ${waiting||blocked?'disabled':''}>${card?'确认合成口播':'确认生成 '+r.count+' 条视频 · 最多 '+r.credits+' 点'}</button>
+ <button class="primary" ${waiting||blocked?'disabled':''}>${card?'确认合成口播':grok?'确认使用 Grok · '+r.grokRuns+' 次':'确认生成 '+r.count+' 条视频 · 最多 '+r.credits+' 点'}</button>
  <small>确认后才开始制作。参数或点数超出预期时会停止，完成后还需审片和确认发布。</small></form>`;
 }
 function publicLink(url,label) {
@@ -463,7 +479,7 @@ function recoveryPanel(i){
   ${r.create.length?'<div>尚需生成 · '+names(r.create)+'</div>':''}
   <small>沿用已确认的分镜及首帧。${voice}</small>
   ${r.blocked.length?'<p class="warn">'+names(r.blocked)+'提交结果待核对。请管理员先检查原项目，避免重复扣费。</p>':
-  '<button class="primary">'+(r.credits?'仅补生成 '+names(r.create)+' · 最多 '+r.credits+' 点':r.fetch.length?'取回并重新合成 · 0 点':'重新合成 · 0 点')+'</button>'}
+  '<button class="primary">'+(r.grokRuns?'仅补生成 '+names(r.create)+' · Grok '+r.grokRuns+' 次':r.credits?'仅补生成 '+names(r.create)+' · 最多 '+r.credits+' 点':r.fetch.length?'取回并重新合成 · 0 点':'重新合成 · 0 点')+'</button>'}
   </form>`;
 }
 function detail(i) {
@@ -473,7 +489,7 @@ function detail(i) {
       ? i.outputs
           .map(
             (o, k) =>
-              `<div class="panel stack"><img class="cover" ${placeholder(i, k)} width="${o.width}" height="${o.height}" decoding="async" loading="${k ? 'lazy' : 'eager'}" fetchpriority="${k ? 'low' : 'high'}" src="/preview/${i.id}/result${k}/view.webp" data-original="/media/${i.id}/result${k}"  alt="生成图片 ${k + 1}"><div class="spread"><a class="btn" href="/media/${i.id}/result${k}" download>下载原图 · ${o.width} × ${o.height}</a><div class="row">${action('adjust', '调整图片', '', 'data-index="' + k + '"')}${action('reuse', '用作首帧', 'primary', 'data-index="' + k + '"')}</div></div></div>`,
+              `<div class="panel stack"><img class="cover" ${placeholder(i, k)} width="${o.width}" height="${o.height}" decoding="async" loading="${k ? 'lazy' : 'eager'}" fetchpriority="${k ? 'low' : 'high'}" src="/preview/${i.id}/result${k}/view.webp" data-original="/media/${i.id}/result${k}"  alt="生成图片 ${k + 1}"><div class="spread"><a class="btn" href="/media/${i.id}/result${k}" download>下载原图 · ${o.width} × ${o.height}</a><div class="row">${action('adjust', '调整图片', '', 'data-index="' + k + '"')}${action('reuse', isGrok(settings.clip)?'用作视频参考图':'用作首帧', 'primary', 'data-index="' + k + '"')}</div></div></div>`,
           )
           .join('')
       : '';
@@ -485,7 +501,8 @@ function detail(i) {
  <aside class="stack side"><section class="stack panel"><h2>${types[i.kind]} · ${h(i.status)}</h2>
  <small>${time(i.created)}</small><p>${h(line(i.params))}</p>
  ${image && i.flowPrompt && i.flowPrompt !== i.title ? '<details class="divider prompt-detail"><summary>查看实际送出提示词</summary><p class="prompt-text">' + h(i.flowPrompt) + '</p></details>' : ''}
- ${(i.receipts || []).map((r) => `<div class="divider"><div class="accent">Flow 已核对 ${h(r.lang)} · ${r.cost} 点</div><small>${h(line(r.actual))}</small></div>`).join('')}
+ ${(i.receipts || []).map((r) => `<div class="divider"><div class="accent">${isGrok(r.actual)?'Grok 网页 · 1 条':'Flow · '+r.cost+' 点'} ${h(r.lang)}</div><small>${h(line(r.actual))}</small></div>`).join('')}
+ ${isGrok(i.params)&&i.outputs?.length?'<small>原片尺寸 '+i.outputs[0].width+' × '+i.outputs[0].height+'</small>':''}
  ${i.hasFrame ? '<img class="mini" alt="参考图" src="/preview/' + i.id + '/image/mini.webp">' : ''}
  ${i.completed && i.kind!=='clip' && i.plan?.shots ? '<a class="btn" href="/media/' + i.id + '/cover" download>下载封面</a>' : ''}
  ${i.plan?.shots?action('exportStory','下载分镜脚本','small'):''}
@@ -760,6 +777,7 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-act]');
   if (!b || submitting) return;
   const a = b.dataset.act;
+  if(a==='resetVideo'){settings[mode]={};render();return}
   if(a==='addTerm')return insertShotTerm(b,toast);
   if(['up','down','add','drop','average'].includes(a))return modifyShots(b,a);
   if(a==='exportStory'){
@@ -932,11 +950,11 @@ document.addEventListener('click', async (e) => {
       toast(err.message);
     }
   }
-  if (a === 'refresh' || a === 'logout') {
+  if (a === 'refresh' || a === 'refreshGrok' || a === 'logout') {
     b.disabled = true;
     try {
-      if (a === 'refresh') {
-        await api('action', { op: 'refresh' });
+      if (a !== 'logout') {
+        await api('action', { op:a });
         await update(true);
         toast('已同步');
       } else {
@@ -1004,12 +1022,16 @@ document.addEventListener('submit', async (e) => {
     if(!v.checkStory)return toast('请先核对画面、台词、时长和用量');
     const r=i.review;
     b.revision=i.plan.revision;b.credits=r.credits;b.ticket=r.ticket;b.confirm=true;
+    if(r.grokRuns){
+      if(!confirm('确认使用 Grok 网页订阅生成视频？预计提交 '+r.grokRuns+' 次，不消耗 Flow 点数。'+(i.plan.mode==='dub'?'另计配音用量。':'')))return;
+      b.grokRuns=r.grokRuns;
+    }
     if(r.credits&&!confirm('确认向 Flow 提交 '+r.count+' 条视频？最多消耗 '+r.credits+' 点。'+(i.plan.mode==='dub'?'另计配音用量。':'')))return;
   }
   if (op === 'resume') {
     const r=i.recovery;
-    if(!r || !confirm('继续这版分镜？最多消耗 '+r.credits+' 个 Flow 点数。'+(i.plan.mode==='dub'?'缺少的录音会使用配音额度。':'')))return;
-    Object.assign(b,{resume:r,credits:r.credits,revision:i.plan.revision,confirm:true});
+    if(!r || !confirm('继续这版分镜？'+(r.grokRuns?'使用 Grok 网页 '+r.grokRuns+' 次。':'最多消耗 '+r.credits+' 个 Flow 点数。')+(i.plan.mode==='dub'?'缺少的录音会使用配音额度。':'')))return;
+    Object.assign(b,{resume:r,credits:r.credits,grokRuns:r.grokRuns,revision:i.plan.revision,confirm:true});
   }
   if (op === 'annotate') {
     b.mode = 'add';

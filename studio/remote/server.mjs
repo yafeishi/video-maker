@@ -5,7 +5,8 @@ import { preview, tiny } from './previews.mjs';
 import {draftClip,validateStory,reviewStory,framePrompt,prompt,enhanceImagePrompt,reviseStoryPlan} from './story.mjs';
 import {shotAtTime} from './review-helpers.js';
 import { guidePayload } from './prompt-guide.js';
-import { normalized, price, pool } from './parameters.js';
+import { grokStatus, checkGrokApproval } from './grok.mjs';
+import { normalized, price, pool, isGrok } from './parameters.js';
 import { quota } from './quota.mjs';
 import { verify } from './output.mjs';
 // Public origin. No repository static mount, shell endpoint, browser control or provider credentials in the client.
@@ -51,6 +52,9 @@ if (!fs.existsSync(dbFile)) {
   });
 }
 const db = read(dbFile);
+const grokFile=path.join(HOME,'grok-binding.json');
+const grokAccount=fs.existsSync(grokFile)?read(grokFile):null;
+const grokEnabled=!!(grokAccount?.profile && /^[a-f0-9]{64}$/.test(grokAccount?.identity));
 const pinSecret = db.users.some(u => u.pin) ? fs.readFileSync(path.join(HOME, 'studio-pin.key')) : null;
 db.usage ??= [];
 const persist = () => write(dbFile, db);
@@ -185,6 +189,7 @@ function view(user) {
   const admin = user.id === 'admin';
   return {
     quota: quota(db),
+    grok:grokEnabled?grokStatus(db):null,
     balance: db.balance,
     balanceDirty: db.balanceDirty,
     me: safeUser(user),
@@ -240,6 +245,8 @@ const selectedFile = (item, english = false) =>
 async function generate(item, job, step, lang) {
   const { params } = item,
     image = item.kind === 'image';
+  const grok=isGrok(params);
+  if(grok) requireIt(grokEnabled && item.confirmed?.grokRuns && item.confirmed.revision===item.plan.revision,'请先核对 Grok 视频用量');
   const tmp = fs.mkdtempSync(path.join(dir(item), 'transfer-'));
   try {
     const temp = path.join(tmp, 'incoming');
@@ -262,8 +269,9 @@ async function generate(item, job, step, lang) {
     const result = await ego(
       {
         restore,
-        type: image ? 'image' : 'video',
-        profile: 'paofu',
+        type: image ? 'image' : grok ? 'grokVideo' : 'video',
+        profile: grok ? grokAccount.profile : 'paofu',
+        ...(grok?{identity:grokAccount.identity,approved:!restore}:{}),
         input,
         params,
         id,
@@ -279,13 +287,15 @@ async function generate(item, job, step, lang) {
         }
         job.generated = true;
         item.receipts ??= [];
-        item.receipts.push({ lang, generated, actual, cost });
+        item.receipts.push({ lang, generated, actual, cost, at:Date.now() });
         if (image && !db.usage.some((e) => e.id === id))
           db.usage.push({ id, pool: pool(params), count: generated, at: Date.now() });
+        else if (grok) db.grokDirty=true;
         else if (!image) db.balanceDirty = true;
         persist();
       },
     ).catch(e=>{
+      if(grok && !restore)db.grokDirty=true;
       if(part && !restore && e.uncertain===false) part.uncertain=false;
       throw e;
     });
@@ -422,6 +432,23 @@ async function syncBalance() {
     setImmediate(next);
   }
 }
+let lastGrok=0;
+async function syncGrok(){
+  requireIt(grokEnabled,'Grok 暂未绑定');
+  requireIt(!busy && !db.tasks.some(t=>t.state==='waiting'),'正在制作，稍后再刷新');
+  requireIt(Date.now()-lastGrok>60000,'刚刚同步过，请稍后刷新');
+  lastGrok=Date.now();
+  busy=true;
+  try{
+    const {usage}=await ego({type:'grokUsage',id:key().slice(0,12),profile:grokAccount.profile,identity:grokAccount.identity});
+    requireIt(Number.isFinite(usage?.percent),'未读到 Grok 订阅用量');
+    db.grokUsage={plan:usage.plan,percent:usage.percent,reset:usage.reset,included:usage.included,at:Date.now()};
+    db.grokDirty=false;
+  }catch{
+    db.grokDirty=true;
+    fail('无法核对 Grok 订阅，请管理员检查登录状态');
+  }finally{persist();busy=false;setImmediate(next)}
+}
 function refresh() {
   if (
     !busy &&
@@ -430,6 +457,8 @@ function refresh() {
     Date.now() - lastSync > 120000
   )
     syncBalance().catch(() => {});
+  else if(grokEnabled && !busy && !db.tasks.some(t=>t.state==='waiting') && Date.now()-lastGrok>180000 &&
+    (db.grokDirty||Date.now()-(db.grokUsage?.at||0)>1800000))syncGrok().catch(()=>{});
 }
 
 for (const t of db.tasks.filter((t) => t.state === 'running')) {
@@ -567,6 +596,7 @@ async function inheritAssets(item,copy) {
 const activeDraft = new Set();
 async function action(user, b) {
   if (['invite', 'group', 'grant', 'record'].includes(b.op)) return adminChange(user, b);
+  if(b.op==='refreshGrok'){await syncGrok();return {}}
   if (b.op === 'refresh') {
     requireIt(Date.now() - lastSync > 60000, '刚刚同步过，请稍后刷新');
     await syncBalance();
@@ -584,6 +614,7 @@ async function action(user, b) {
     const topic = text(b.topic, ['puff','cards'].includes(kind) ? 200 : 3000);
     requireIt(topic, '请填写创意');
     const params = normalized(kind, b.params, true);
+    if(isGrok(params)) requireIt(grokEnabled,'Grok 暂未绑定，请联系管理员');
     requireIt(!(b.upload && b.frame), '只能选择一张参考图');
     function checkLimit() {
       if (kind !== 'image') return;
@@ -724,6 +755,7 @@ async function action(user, b) {
       b.credits===resume.credits && JSON.stringify(b.resume)===JSON.stringify(resume),
       '续作内容已变，请刷新后核对');
     requireIt(read(path.join(film,'creator.json')).revision===item.confirmed.revision,'已批准分镜发生变化');
+    checkGrokApproval(grokEnabled,item.params,resume.grokRuns,b);
     requireIt(!resume.credits || !db.balance || db.balanceDirty || db.balance.credits>=resume.credits,'当前点数不足');
     item.state='making';
     queue(item,user,'build',{params:item.params,resume});
@@ -975,6 +1007,7 @@ async function action(user, b) {
   }
   if(b.op==='make'){
     const checked=reviewStory(item);
+    checkGrokApproval(grokEnabled,item.params,checked.grokRuns,b);
     requireIt(item.review&&b.confirm===true&&item.review.ticket===b.ticket&&b.credits===checked.credits&&
       !b.changes&&JSON.stringify(checked.prompts)===JSON.stringify(item.review.prompts),'请重新核对脚本和点数');
     const test=db.items.find(x=>x.id===item.testId);
@@ -994,7 +1027,7 @@ async function action(user, b) {
     if(test&&b.frameChoice==='test')item.usedTest=test.id;
     item.state='making';
     if(item.kind==='puff')item.parts={};
-    item.confirmed={by:user.id,at:Date.now(),credits:checked.credits,revision:item.plan.revision};
+    item.confirmed={by:user.id,at:Date.now(),credits:checked.credits,grokRuns:checked.grokRuns,revision:item.plan.revision};
     delete item.review;
     queue(item,user,item.kind==='clip'?'clip':'build',{params:item.params});
   } else if (b.op === 'approve') {

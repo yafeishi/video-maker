@@ -252,7 +252,8 @@ def main():
                 sys.exit('请导入原片 raw/' + src.name)
             info = probe(src)
             v = next(s for s in info['streams'] if s['codec_type'] == 'video')
-            if abs(v['width']/v['height'] - 9/16) > .01 or abs(float(v.get('duration', info['format']['duration'])) - PLAN['seconds']) > .25:
+            # Grok rounds portrait video to encoder block boundaries (e.g. 704 × 1280).
+            if abs(v['width']/v['height'] - 9/16) > .014 or abs(float(v.get('duration', info['format']['duration'])) - PLAN['seconds']) > .25:
                 sys.exit('原片需为对应时长的 9:16 竖屏，请检查 ' + src.name)
             if MODE != 'dub' and not any(s['codec_type'] == 'audio' for s in info['streams']):
                 sys.exit('同期声原片没有音轨 ' + src.name)

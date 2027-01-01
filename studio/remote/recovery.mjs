@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { price } from './parameters.js';
+import { price, isGrok } from './parameters.js';
 
 export const languages = (plan) => (plan.mode === 'sync' ? ['zh', 'en'] : plan.mode === 'dub' ? ['zh'] : []);
 export const rawPath = (film, lang) => path.join(film, 'raw', lang + '.mp4');
@@ -26,6 +26,7 @@ export function continuation(item, film) {
     else result.create.push(lang);
   }
   result.credits = result.create.length * price(item.params);
+  if (isGrok(item.params)) result.grokRuns = result.create.length;
   return result;
 }
 

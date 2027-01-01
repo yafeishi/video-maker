@@ -1085,7 +1085,7 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 const publicAssets = new Map();
-for (const name of ['front.js', 'editor-tools.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'review-helpers.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg', 'studio.webmanifest', 'studio-icon.png']) {
+for (const name of ['front.js', 'download.js', 'editor-tools.js', 'ops.js', 'guide.js', 'prompt-guide.js', 'review-helpers.js', 'front.css', 'parameters.js', 'ui.css', 'sample.jpg', 'studio.webmanifest', 'studio-icon.png']) {
   const file = path.join(ROOT, name === 'ui.css' ? 'studio/creator' : 'studio/remote', name);
   const body = fs.readFileSync(file);
   const contentType = { js: 'text/javascript', css: 'text/css', jpg: 'image/jpeg', png: 'image/png', webmanifest: 'application/manifest+json' }[name.split('.').pop()];
@@ -1093,7 +1093,7 @@ for (const name of ['front.js', 'editor-tools.js', 'ops.js', 'guide.js', 'prompt
 }
 const version = digest(Buffer.concat([...publicAssets.values()].map((a) => a.body))).slice(0, 16);
 const versioned = (s) =>
-  s.replace(/(front\.js|editor-tools\.js|ops\.js|guide\.js|prompt-guide\.js|review-helpers\.js|parameters\.js|ui\.css|front\.css|sample\.jpg|studio\.webmanifest|studio-icon\.png)(?=['"])/g, '$1?v=' + version);
+  s.replace(/(front\.js|download\.js|editor-tools\.js|ops\.js|guide\.js|prompt-guide\.js|review-helpers\.js|parameters\.js|ui\.css|front\.css|sample\.jpg|studio\.webmanifest|studio-icon\.png)(?=['"])/g, '$1?v=' + version);
 for (const assetName of ['/front.js', '/guide.js','/editor-tools.js']) {
   const asset = publicAssets.get(assetName);
   asset.body = Buffer.from(versioned(asset.body.toString()));
@@ -1294,11 +1294,12 @@ const server = http.createServer(async (req, res) => {
     const m = p.match(/^\/media\/([a-z0-9-]+)\/(image|result[0-3]|zh|en|cover|zhSheet|enSheet)$/);
     if (m) {
       const item = find(user, m[1]);
+      const download = new URL(req.url, 'http://localhost').searchParams.get('download') === '1';
       if (m[2].startsWith('result')) {
         const i = Number(m[2].slice(-1));
         requireIt(item.completed && ['clip', 'image'].includes(item.kind) && item.outputs[i]);
         const ext = item.outputs[i].format;
-        res.setHeader('Content-Disposition', 'inline; filename="' + item.id + '-' + i + '.' + ext + '"');
+        res.setHeader('Content-Disposition', (download ? 'attachment' : 'inline') + '; filename="' + item.id + '-' + i + '.' + ext + '"');
         return sendFile(req, res, dir(item), path.basename(outFile(item, i)));
       }
       const media = {
@@ -1309,6 +1310,10 @@ const server = http.createServer(async (req, res) => {
         zhSheet: 'out/zh-sheet.jpg',
         enSheet: 'out/en-sheet.jpg',
       };
+      if (download) {
+        const filename = item.id + '-' + m[2] + path.extname(media[m[2]]);
+        res.setHeader('Content-Disposition', 'attachment; filename="' + filename + '"');
+      }
       return sendFile(req, res, dir(item), media[m[2]]);
     }
     json(res, 404, { error: '未找到' });

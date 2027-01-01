@@ -113,8 +113,16 @@ private struct Workshop: UIViewRepresentable {
       }
       let local =
         url.scheme == "https" && url.host == Session.origin.host && (url.port ?? 443) == 443
-      if action.shouldPerformDownload
-        && (local || url.absoluteString.hasPrefix("blob:\(Session.origin.absoluteString)/"))
+      // WKWebView may omit shouldPerformDownload on a direct media link.
+      // Only intercept document navigations, leaving inline video range requests alone.
+      let mediaLink =
+        local && url.path.hasPrefix("/media/") && (action.targetFrame?.isMainFrame != false)
+        && (action.navigationType == .linkActivated
+          || URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(
+            URLQueryItem(name: "download", value: "1")) == true)
+      if mediaLink
+        || (action.shouldPerformDownload
+          && (local || url.absoluteString.hasPrefix("blob:\(Session.origin.absoluteString)/")))
       {
         decisionHandler(.download)
       } else if local {

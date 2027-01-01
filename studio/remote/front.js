@@ -1,3 +1,4 @@
+import { downloadMedia } from './download.js';
 import { initialMode, optionsFor, normalized, price, pool, labels, isGrok, grokModel } from './parameters.js';
 import { REVIEW_TAGS, trackLabel, formatTimestamp, shotAtTime, suggestCodeRender } from './review-helpers.js';
 import {shotGuide,insertShotTerm,loadEdits,autosave,clearEdits,logoutEdits} from './editor-tools.js';
@@ -451,7 +452,7 @@ function review(i) {
      (
        v,
        k,
-     ) => `<video playsinline preload="metadata" controls data-player="${v}" data-lang="${v === 'en' ? 'en' : 'zh'}" src="/media/${i.id}/${v}"></video><div class="spread"><div class="row"><a class="btn small" href="/media/${i.id}/${v}" download>下载${clip ? '视频 ' + (k + 1) : k ? '英文版' : '中文版'}</a>${action('markTime', '标注当前时间点 (M)', 'small quiet', 'data-player="' + v + '" data-lang="' + (v === 'en' ? 'en' : 'zh') + '"')}</div>
+     ) => `<video playsinline preload="metadata" controls data-player="${v}" data-lang="${v === 'en' ? 'en' : 'zh'}" src="/media/${i.id}/${v}"></video><div class="spread"><div class="row">${action('downloadMedia', '下载' + trackLabel(v), 'small', 'data-asset="' + v + '"')}${action('markTime', '标注当前时间点 (M)', 'small quiet', 'data-player="' + v + '" data-lang="' + (v === 'en' ? 'en' : 'zh') + '"')}</div>
  ${i.state === 'approved' ? (clip && i.pick === k ? '已选' : '') : clip ? `<label class="row"><input type="radio" name="pick" value="${k}" ${k ? '' : 'checked'}>选这一条</label>` : check('heard', (k ? '英文' : '中文') + '已回听，声音、口型与字幕无误', v)}</div>`,
    )
    .join('')}
@@ -489,7 +490,7 @@ function detail(i) {
       ? i.outputs
           .map(
             (o, k) =>
-              `<div class="panel stack"><img class="cover" ${placeholder(i, k)} width="${o.width}" height="${o.height}" decoding="async" loading="${k ? 'lazy' : 'eager'}" fetchpriority="${k ? 'low' : 'high'}" src="/preview/${i.id}/result${k}/view.webp" data-original="/media/${i.id}/result${k}"  alt="生成图片 ${k + 1}"><div class="spread"><a class="btn" href="/media/${i.id}/result${k}" download>下载原图 · ${o.width} × ${o.height}</a><div class="row">${action('adjust', '调整图片', '', 'data-index="' + k + '"')}${action('reuse', isGrok(settings.clip)?'用作视频参考图':'用作首帧', 'primary', 'data-index="' + k + '"')}</div></div></div>`,
+              `<div class="panel stack"><img class="cover" ${placeholder(i, k)} width="${o.width}" height="${o.height}" decoding="async" loading="${k ? 'lazy' : 'eager'}" fetchpriority="${k ? 'low' : 'high'}" src="/preview/${i.id}/result${k}/view.webp" data-original="/media/${i.id}/result${k}"  alt="生成图片 ${k + 1}"><div class="spread">${action('downloadMedia', '下载原图 · ' + o.width + ' × ' + o.height, '', 'data-asset="result' + k + '"')}<div class="row">${action('adjust', '调整图片', '', 'data-index="' + k + '"')}${action('reuse', isGrok(settings.clip)?'用作视频参考图':'用作首帧', 'primary', 'data-index="' + k + '"')}</div></div></div>`,
           )
           .join('')
       : '';
@@ -504,7 +505,7 @@ function detail(i) {
  ${(i.receipts || []).map((r) => `<div class="divider"><div class="accent">${isGrok(r.actual)?'Grok 网页 · 1 条':'Flow · '+r.cost+' 点'} ${h(r.lang)}</div><small>${h(line(r.actual))}</small></div>`).join('')}
  ${isGrok(i.params)&&i.outputs?.length?'<small>原片尺寸 '+i.outputs[0].width+' × '+i.outputs[0].height+'</small>':''}
  ${i.hasFrame ? '<img class="mini" alt="参考图" src="/preview/' + i.id + '/image/mini.webp">' : ''}
- ${i.completed && i.kind!=='clip' && i.plan?.shots ? '<a class="btn" href="/media/' + i.id + '/cover" download>下载封面</a>' : ''}
+ ${i.completed && i.kind!=='clip' && i.plan?.shots ? action('downloadMedia', '下载封面', '', 'data-asset="cover"') : ''}
  ${i.plan?.shots?action('exportStory','下载分镜脚本','small'):''}
  ${!i.pending ? action('archive', i.archived ? '移回作品库' : '归档作品', 'quiet small') : ''}
  ${!i.pending ? (i.plan?.shots ? '<form data-op="revise"><button>复制分镜再修改</button></form>' : '') + action('again', '沿用设置新建') : ''}</section>
@@ -780,6 +781,12 @@ document.addEventListener('click', async (e) => {
   if(a==='resetVideo'){settings[mode]={};render();return}
   if(a==='addTerm')return insertShotTerm(b,toast);
   if(['up','down','add','drop','average'].includes(a))return modifyShots(b,a);
+  if (a === 'downloadMedia') {
+    const current = item();
+    if (!current?.completed) return;
+    document.querySelectorAll('video[data-player]').forEach((video) => video.pause());
+    return downloadMedia(modal, '/media/' + current.id + '/' + b.dataset.asset, b.textContent);
+  }
   if(a==='exportStory'){
     const i=item(),p=i.plan,f=$('#shots')?.closest('form'),shots=f?readShots(f):p.shots;
     const title=f?f.elements.title.value:p.title;

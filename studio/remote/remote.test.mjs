@@ -170,6 +170,13 @@ test('匿名首页可打开，预览仅限作品所有者，运营授权独立�
   const film = path.join(home, 'films', 'image-test');
   fs.mkdirSync(film, { recursive: true });
   fs.copyFileSync('studio/remote/sample.jpg', path.join(film, 'result-0.jpg'));
+  const video = path.join(home, 'films', 'clip-test');
+  const bilingual = path.join(home, 'films', 'puff-test', 'out');
+  fs.mkdirSync(video, { recursive: true });
+  fs.mkdirSync(bilingual, { recursive: true });
+  fs.writeFileSync(path.join(video, 'result-0.mp4'), 'clip');
+  fs.writeFileSync(path.join(bilingual, 'puff-test.mp4'), 'zh');
+  fs.writeFileSync(path.join(bilingual, 'puff-test-en.mp4'), 'en');
   const users = ['first', 'other'].map((id, i) => ({ id, name: id, groups: i ? [] : ['puff'] }));
   const sessions = users.map(({ id }) => ({
     id,
@@ -185,6 +192,11 @@ test('匿名首页可打开，预览仅限作品所有者，运营授权独立�
       tasks: [],
       balance: { at: Date.now(), plan: 'PRO' },
       items: [
+        {
+          owner: 'first',
+          id: 'clip-test', kind: 'clip', completed: true, outputs: [{ format: 'mp4' }], state: 'done',
+        },
+        { owner: 'first', id: 'puff-test', kind: 'puff', completed: true, state: 'done', plan: { shots: [] } },
         {
           owner: 'first',
           id: 'image-test',
@@ -254,6 +266,21 @@ test('匿名首页可打开，预览仅限作品所有者，运营授权独立�
   assert.equal((await get('/ops?part=posts', 'other')).status, 403);
   assert.equal((await (await get('/ops?part=posts', 'first')).json()).rows.length, 1);
   assert.equal((await get('/ops?part=unknown', 'first')).status, 400);
+  assert.equal((await get('/download.js')).status, 200);
+  for (const [asset, content] of [['clip-test/result0','clip'], ['puff-test/zh','zh'], ['puff-test/en','en']]) {
+    const path = '/media/' + asset;
+    const play = await get(path, 'first', { range: 'bytes=0-1' });
+    assert.equal(play.status, 206);
+    assert.doesNotMatch(play.headers.get('content-disposition') || '', /attachment/);
+    assert.equal(await play.text(), content.slice(0, 2));
+    const save = path + '?download=1';
+    assert.equal((await get(save)).status, 401);
+    assert.equal((await get(save, 'other')).status, 400);
+    const file = await get(save, 'first');
+    assert.equal(file.headers.get('content-type'), 'video/mp4');
+    assert.match(file.headers.get('content-disposition'), /^attachment; filename="[a-z0-9-]+\.mp4"$/);
+    assert.equal(await file.text(), content);
+  }
   const original = await get('/media/image-test/result0', 'first');
   assert.deepEqual(Buffer.from(await original.arrayBuffer()), fs.readFileSync('studio/remote/sample.jpg'));
   const thumb = await get('/preview/image-test/result0/thumb.webp', 'first');

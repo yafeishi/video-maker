@@ -96,3 +96,6 @@ tail_login.json
 secret.key
 finance.env
 # <<< finance-data exclusions <<<
+dist.old*/
+build/
+*.versions
